@@ -1,9 +1,11 @@
 //! Plugins act on gateway events and on some API responses, never on the
 //! Phoenix binary.
 
+pub mod clean_links;
 pub mod commands;
 pub mod message_logger;
 pub mod mutual_groups;
+pub mod outgoing;
 pub mod presence;
 pub mod silent_typing;
 pub mod typing;

@@ -85,6 +85,7 @@ pub struct Config {
     pub typing_indicator: TypingIndicatorConfig,
     pub platform_indicators: PlatformIndicatorsConfig,
     pub mutual_groups: MutualGroupsConfig,
+    pub clean_links: CleanLinksConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -220,6 +221,8 @@ pub struct MessageLoggerConfig {
     pub deleted_style: DeletedStyle,
     /// Tint images of deleted messages in red.
     pub tint_deleted_attachments: bool,
+    /// Mark deleted messages that mentioned you ("👻 ghost ping").
+    pub flag_ghost_pings: bool,
     /// Maximum number of previous versions shown under an edited message.
     pub max_history: usize,
     /// How long messages that were never edited or deleted are kept.
@@ -241,6 +244,7 @@ impl Default for MessageLoggerConfig {
             log_guilds: true,
             deleted_style: DeletedStyle::Ansi,
             tint_deleted_attachments: true,
+            flag_ghost_pings: true,
             max_history: 5,
             retention_days: 14,
             log_retention_days: 180,
@@ -363,6 +367,19 @@ pub struct MutualGroupsConfig {
 impl Default for MutualGroupsConfig {
     fn default() -> Self {
         Self { enabled: true, format: MutualGroupsFormat::Mentions, max_listed: 10 }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CleanLinksConfig {
+    /// Remove tracking parameters (utm_*, fbclid, si…) from the links you send.
+    pub enabled: bool,
+}
+
+impl Default for CleanLinksConfig {
+    fn default() -> Self {
+        Self { enabled: true }
     }
 }
 

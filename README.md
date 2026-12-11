@@ -13,18 +13,24 @@ Mods for **Discord Phoenix**, Discord's new native client written in Rust. Think
 
 | Mod | What it does |
 | --- | --- |
-| **Message logger** | Deleted messages stay visible, in red. Edited messages show their previous versions in small grey text above them. |
+| **Message logger** | Deleted messages stay visible, in red. Edited messages show their previous versions in small grey text above them. Deleted messages that mentioned you are flagged *👻 ghost ping*. |
 | **Deleted attachments** | Images and files of deleted messages stay visible (kept in a local cache), and deleted images are tinted red. |
 | **Silent typing** | Nobody sees "… is typing" when you type, in servers or DMs. |
 | **Typing indicator** | "✍️ typing…" appears in your DM list when someone is typing to you, and ✍️ before the name of a group DM where someone is typing. |
 | **Device indicators** | 💻 desktop, 📱 mobile, 🌐 web, 🎮 console right after people's names (messages, DM list, member list). |
 | **Mutual groups** | Profiles list the group DMs you share with that person, as clickable links, at the end of their bio: the first 10, the others behind a spoiler you click to show. `!cinder groups` in a DM (or `!cinder groups @someone`) lists them all in the chat. |
+| **Clean links** | Tracking parameters (`utm_*`, `fbclid`, YouTube and Spotify `si`, X `s`/`t`…) are removed from the links you send or edit, like Vencord's ClearURLs. Only the link changes. |
 
-Every mod can be turned on or off from the cinder icon near the clock.
+### Turning mods on or off
+
+- **Settings page**: click **Settings…** in the cinder menu (or type `!cinder settings` in Discord). It opens in your browser, served by cinder on your own computer, with every mod and every option. Changes apply right away.
+- **In Discord**: `!cinder mods` lists the mods, `!cinder off typing` or `!cinder on typing` switches one (`logger`, `attachments`, `silent-typing`, `typing`, `devices`, `groups`, `links`).
+- **Cinder menu**: near the clock on Windows, in the menu bar on macOS.
 
 ### Forgetting the history
 
-- React 🗑️ to a deleted or edited message: cinder forgets it (the reaction is never sent to Discord).
+- **Reply 🗑️** to a deleted or edited message (hover it, click *Reply*, send 🗑️): cinder forgets it at once. The reply is never sent to Discord. `!cinder forget` as a reply does the same.
+- Or **react 🗑️** to it: the reaction is never sent either. After the first time, 🗑️ is in Discord's quick reactions, one click away.
 - Type `!cinder clear` in a chat to forget its history, or `!cinder clear all` for every chat. `!cinder` alone shows a short help. These commands are never sent to Discord.
 - Or use **Forget all deleted & edited messages** in the tray menu.
 
@@ -75,7 +81,7 @@ Discord Phoenix ──--proxy-server──▶ cinder (127.0.0.1:47815) ──▶
 
 ## Configuration
 
-Most options are in the tray menu. Advanced options are in `%APPDATA%\cinder\config.toml` (applied on the next start):
+Every option is on the settings page. They are saved in `%APPDATA%\cinder\config.toml` (`~/Library/Application Support/cinder/config.toml` on macOS); changes made to the file by hand apply on the next start:
 
 ```toml
 [message_logger]

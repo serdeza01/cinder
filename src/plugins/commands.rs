@@ -20,6 +20,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::plugins::mutual_groups;
+use crate::settings::{self, Mod};
 use crate::state::App;
 use crate::store::Stored;
 use crate::util::snowflake;
@@ -30,19 +31,24 @@ const DISCORD_EPOCH_MS: u64 = 1_420_070_400_000;
 const PREFIX: &str = "!cinder";
 /// How long the answer to a command stays on screen.
 const REPLY_TTL: Duration = Duration::from_secs(12);
+/// The confirmation of a quick forget only flashes.
+const FORGOTTEN_TTL: Duration = Duration::from_secs(3);
 /// Longer for lists you may want to click.
 const LIST_TTL: Duration = Duration::from_secs(90);
 
 pub const HELP: &str = "\
 **cinder** is running. What it does:
 • Deleted messages stay visible in red, edited ones show their previous versions in grey.
-• React 🗑️ to a deleted or edited message to forget it.
+• 👻 flags deleted messages that mentioned you (ghost pings).
+• Reply 🗑️ to a deleted or edited message (or react 🗑️) to forget it.
 • `!cinder clear` forgets the history of this chat, `!cinder clear all` the history everywhere.
 • Your typing indicator is hidden from others.
 • ✍️ shows who is typing in your DM list.
 • 💻 📱 🌐 🎮 after a name show which devices someone is using.
 • Profiles list the group DMs you share. `!cinder groups` lists them all here (in a DM), or `!cinder groups @someone`.
--# Turn mods on or off from the cinder icon near the clock. This message is only visible to you.";
+• Trackers (utm_*, fbclid, si…) are removed from the links you send.
+• `!cinder mods` lists the mods, `!cinder off typing` / `!cinder on typing` switches one, `!cinder settings` opens every option.
+-# Also from the cinder icon near the clock. This message is only visible to you.";
 
 pub fn is_trash_emoji(emoji: &str) -> bool {
     emoji.trim_end_matches('\u{fe0f}') == "🗑"
@@ -76,6 +82,22 @@ fn refresh_view(app: &App, stored: &Stored) {
 }
 
 /// Forgets a message if it has a history (deleted or edited).
+/// Replying 🗑️ (or `!cinder forget`) to a deleted or edited message forgets
+/// it: the fastest way, since replying is one click on a message. Returns the
+/// answer to show, or `None` if the reply must be sent to Discord as usual (a
+/// 🗑️ reply to a message without history is a normal message).
+pub fn forget_by_reply(app: &App, target: u64, content: &str) -> Result<Option<(String, Duration)>> {
+    let c = content.trim();
+    let explicit = c.eq_ignore_ascii_case("!cinder forget");
+    if !explicit && !is_trash_emoji(c) && c != ":wastebasket:" {
+        return Ok(None);
+    }
+    if forget_message(app, target)? {
+        return Ok(Some(("🧹 Forgotten.".to_string(), FORGOTTEN_TTL)));
+    }
+    Ok(explicit.then(|| ("Nothing to forget: this message was never deleted or edited.".to_string(), REPLY_TTL)))
+}
+
 pub fn forget_message(app: &App, id: u64) -> Result<bool> {
     let Some(stored) = app.store.get(id)? else { return Ok(false) };
     if !stored.deleted && app.store.history(id)?.is_empty() {
@@ -136,9 +158,35 @@ pub fn run(app: &App, channel_id: u64, content: &str) -> Result<(String, Duratio
             let n = forget_all(app, None)?;
             format!("🧹 cinder forgot {n} deleted or edited message(s) everywhere.")
         }
+        ["mods"] => return Ok((mods_message(app), LIST_TTL)),
+        [state @ ("on" | "off"), name] => match Mod::find(name) {
+            Some(m) => {
+                let on = *state == "on";
+                settings::set_mod(app, m, on);
+                info!("{} {} (command)", m.id(), if on { "on" } else { "off" });
+                format!("{} **{}**: {}.", if on { "✅" } else { "⬜" }, m.label(), if on { "on" } else { "off" })
+            }
+            None => return Ok((format!("❓ Unknown mod `{name}`.\n{}", mods_message(app)), LIST_TTL)),
+        },
+        ["settings"] => {
+            settings::web::open_page(app);
+            "⚙️ cinder's settings are open in your browser.".to_string()
+        }
         _ => return Ok((HELP.to_string(), LIST_TTL)),
     };
     Ok((text, REPLY_TTL))
+}
+
+/// Every mod, on or off, and how to switch them.
+fn mods_message(app: &App) -> String {
+    let cfg = app.cfg();
+    let mut text = String::from("**cinder mods**\n");
+    for m in Mod::ALL {
+        let mark = if m.is_on(&cfg) { "✅" } else { "⬜" };
+        text.push_str(&format!("{mark} `{}` {}\n", m.id(), m.label()));
+    }
+    text.push_str("-# `!cinder on <mod>` or `!cinder off <mod>` to switch one, `!cinder settings` for every option.");
+    text
 }
 
 fn next_snowflake() -> u64 {
@@ -191,6 +239,41 @@ pub fn reply(app: &Arc<App>, channel_id: u64, text: &str, nonce: Value, ttl: Dur
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reply_with_trash_forgets_the_message() {
+        let app = App::for_tests();
+        let msg = |id: &str, content: &str| json!({ "id": id, "channel_id": "10", "content": content, "author": { "id": "5" } });
+        app.store.observe(&msg("1", "first")).unwrap();
+        app.store.observe(&msg("1", "edited")).unwrap();
+        app.store.observe(&msg("2", "never edited")).unwrap();
+
+        // A 🗑️ reply to a message without history is a normal message.
+        assert!(forget_by_reply(&app, 2, "🗑️").unwrap().is_none());
+        // Other replies are not touched.
+        assert!(forget_by_reply(&app, 1, "lol").unwrap().is_none());
+        // `!cinder forget` explains when there is nothing to forget.
+        assert!(forget_by_reply(&app, 2, "!cinder forget").unwrap().is_some());
+
+        let (text, ttl) = forget_by_reply(&app, 1, " 🗑️ ").unwrap().unwrap();
+        assert!(text.contains("Forgotten"));
+        assert_eq!(ttl, FORGOTTEN_TTL);
+        assert!(app.store.get(1).unwrap().is_none());
+    }
+
+    #[test]
+    fn switches_mods_on_and_off() {
+        let app = App::for_tests();
+        let (text, _) = run(&app, 1, "!cinder off typing").unwrap();
+        assert!(text.contains("off"), "{text}");
+        assert!(!Mod::TypingIndicator.is_on(&app.cfg()));
+        run(&app, 1, "!cinder ON Typing").unwrap();
+        assert!(Mod::TypingIndicator.is_on(&app.cfg()));
+        let (text, _) = run(&app, 1, "!cinder off nothing").unwrap();
+        assert!(text.contains("Unknown mod"), "{text}");
+        let (text, _) = run(&app, 1, "!cinder mods").unwrap();
+        assert_eq!(text.matches('✅').count() + text.matches('⬜').count(), Mod::ALL.len());
+    }
 
     #[test]
     fn recognizes_trash_and_commands() {

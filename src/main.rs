@@ -17,6 +17,7 @@ mod install;
 mod launcher;
 mod plugins;
 mod proxy;
+mod settings;
 mod state;
 mod store;
 mod tray;
