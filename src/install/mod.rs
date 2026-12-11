@@ -83,7 +83,9 @@ pub fn background_args(channel: ReleaseChannel) -> Vec<String> {
 }
 
 /// Arguments that restart cinder after an update (in the background, Discord
-/// untouched). Newer versions must keep accepting them.
+/// untouched). Newer versions must keep accepting them. Only Windows installs
+/// updates by itself.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn resume_args(channel: ReleaseChannel) -> Vec<String> {
     let mut args = vec!["resume".to_string()];
     if channel != ReleaseChannel::Stable {
