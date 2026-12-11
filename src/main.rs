@@ -75,8 +75,9 @@ enum Cmd {
 /// Lets `println!` and the logs reach the terminal when cinder is started from
 /// one (it is a windowless app).
 fn attach_parent_console() {
-    use windows_sys::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+    #[cfg(windows)]
     unsafe {
+        use windows_sys::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
         AttachConsole(ATTACH_PARENT_PROCESS);
     }
 }
@@ -197,9 +198,9 @@ fn interactive(paths: Paths, cfg: Config, verbose: bool) -> Result<()> {
              cinder adds mods to Discord Phoenix: deleted and edited messages stay visible, \
              hidden typing indicator, device icons, mutual groups…\n\n\
              It will:\n\
-             • install a local certificate that only works for Discord domains (Windows will ask you to confirm),\n\
-             • start with Windows, in the tray near the clock,\n\
-             • make your Discord shortcuts open Discord through cinder.\n\n\
+             • install a local certificate that only works for Discord domains (your system will ask you to confirm),\n\
+             • start when you log in, as an icon near the clock (menu bar on macOS),\n\
+             • open Discord through cinder.\n\n\
              You can uninstall it at any time from its tray icon.",
             labels(&available)
         ));
@@ -209,7 +210,7 @@ fn interactive(paths: Paths, cfg: Config, verbose: bool) -> Result<()> {
         let exe = install_channels(&available)?;
         ui::info(
             "cinder is installed!\n\n\
-             Discord will now open through cinder. Right-click the cinder icon near the clock \
+             Discord will now open through cinder. Click the cinder icon near the clock (menu bar on macOS) \
              to turn mods on or off, or to learn how everything works.",
         );
         start_installed(&exe, &available, available[0])?;

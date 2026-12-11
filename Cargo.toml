@@ -35,13 +35,18 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tray-icon = "0.19"
 webpki-roots = "0.26"
+zstd = "0.13"
+
+[target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_System_Console",
     "Win32_UI_WindowsAndMessaging",
 ] }
 winreg = "0.52"
-zstd = "0.13"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+tao = "0.30"
 
 [profile.release]
 opt-level = 3
