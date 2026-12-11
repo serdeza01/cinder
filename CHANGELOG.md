@@ -5,6 +5,7 @@ All notable changes to cinder are listed here. The format follows [Keep a Change
 ## [Unreleased]
 
 ### Added
+- Website for GitHub Pages (`docs/index.html`), and an *official downloads* notice in the README against fake builds.
 - cinder is now open source under the Apache License 2.0, with a NOTICE file crediting its creator.
 - Contribution rules: protected `main`, required review and CI, Conventional Commits PR titles (checked), issue templates, security policy, code of conduct, Dependabot.
 - CI on every pull request: format check, clippy (warnings as errors), tests and release build.

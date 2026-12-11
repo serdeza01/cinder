@@ -30,6 +30,8 @@ Every mod can be turned on or off from the cinder icon near the clock.
 
 ## Install
 
+> 🔒 **Official downloads are only on this repository's [Releases](../../releases) page** (and the [cinder website](https://serdeza01.github.io/cinder/), which links to it). Fake Discord mods are a common way to steal accounts: never run a "cinder" downloaded from anywhere else, and compare its SHA-256 with the one listed in the release.
+
 1. Download `cinder.exe` from the [Releases](../../releases) page.
 2. Run it and click **Yes**.
 3. Windows asks you to confirm a certificate named *Cinder Local CA (Discord domains only)*: click **Yes**.
