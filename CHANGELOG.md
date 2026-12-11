@@ -4,6 +4,34 @@ All notable changes to cinder are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+41 new mods (48 in all), and buttons in Discord.
+
+### Added
+- **Buttons in Discord**: cinder adds its own app to Phoenix and answers it itself (nothing goes to Discord).
+  - `/cinder menu` opens a panel to turn mods on or off by category, with quick actions.
+  - `/cinder clear`, `readall`, `snipe`, `server`, `top`, `tags`, `invite`, `spotify`, `activity`, `settings` and `help` do the rest.
+  - Right-click a message → Apps → cinder: Forget its history, Translate, View raw, Show link previews.
+  - Right-click a user → Apps → cinder: Set my nickname for them (in a small window), Server permissions.
+- **Sending messages**: Send timestamps (`[18:30]`), Tags (`;;name`), Text replace, No reply ping, Unindent code, Anonymous file names, Fake Nitro (emojis and stickers as images). Messages with files now go through these mods and Clean links too.
+- **Messages**: Hide blocked people, Show likely spam, Reveal spoilers, Message link previews, Fix missing replies and mentions.
+- **People & profiles**:
+  - names: Local nicknames, Show usernames, Owner crown, Timeout duration;
+  - profiles show the voice channel and previous names;
+  - themes and add-ons: No profile themes, Fake profile themes, USRBG banners, ReviewDB.
+- **Status & activity**: Hide my activity, Custom activity, Do not disturb in game, Never idle, Music presence (Last.fm, ListenBrainz).
+- **Privacy & alerts**: NoTrack (analytics and Sentry blocked), No promotions, and notifications for removals, new logins, keywords and ghost pings.
+- **Extras**:
+  - Translate, Original images, Always animate, New server settings, Voice narrator, DeArrow;
+  - Show hidden channels and Experiments, off by default and warned about.
+- **Settings page**:
+  - mods grouped by category, with a search box;
+  - a search over the deleted and edited messages cinder kept.
+- **Tray menu**: one submenu per category.
+
+### Changed
+- Every mod comes from one catalog: the settings page, the tray menu, the panel in Discord and `!cinder on|off` show the same list.
+- Mods that use an outside service (Music presence, Translate, DeArrow, USRBG, ReviewDB) say so in the settings and, except Translate, are off by default.
+
 ## [0.4.0] - 2026-12-11
 
 cinder now tells you about new versions and, on Windows, installs them by itself.
