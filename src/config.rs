@@ -211,28 +211,61 @@ impl Default for SilentTypingConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MutualGroupsFormat {
+    /// Mentions de salon cliquables (`<#id>`).
+    Mentions,
+    /// Liens masqués vers le groupe.
+    Links,
+    /// Noms en texte simple.
+    Text,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MutualGroupsConfig {
     pub enabled: bool,
+    pub format: MutualGroupsFormat,
 }
 
 impl Default for MutualGroupsConfig {
     fn default() -> Self {
-        Self { enabled: true }
+        Self { enabled: true, format: MutualGroupsFormat::Mentions }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PlatformStyle {
+    /// Icônes juste après le pseudo (messages, liste des MP, membres).
+    Name,
+    /// Icônes au début du statut personnalisé.
+    Status,
+    Both,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PlatformIndicatorsConfig {
-    /// Ajoute 💻 / 📱 / 🌐 au statut des gens (liste des MP, membres, profil).
+    /// Affiche 💻 / 📱 / 🌐 / 🎮 selon les appareils connectés.
     pub enabled: bool,
+    pub style: PlatformStyle,
 }
 
 impl Default for PlatformIndicatorsConfig {
     fn default() -> Self {
-        Self { enabled: true }
+        Self { enabled: true, style: PlatformStyle::Name }
+    }
+}
+
+impl PlatformIndicatorsConfig {
+    pub fn on_name(&self) -> bool {
+        self.enabled && matches!(self.style, PlatformStyle::Name | PlatformStyle::Both)
+    }
+
+    pub fn on_status(&self) -> bool {
+        self.enabled && matches!(self.style, PlatformStyle::Status | PlatformStyle::Both)
     }
 }
 

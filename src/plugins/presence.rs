@@ -1,18 +1,24 @@
-//! Indicateur d'appareil (PC / mobile / web), façon PlatformIndicators.
+//! Indicateur d'appareil (PC / mobile / web / console), façon PlatformIndicators.
 //!
-//! Phoenix n'a pas d'emplacement pour une icône à côté du pseudo : on ajoute
-//! donc l'appareil au début du statut personnalisé, qui s'affiche dans la liste
-//! des MP, la liste des membres et le profil. Les présences d'origine sont
-//! gardées pour pouvoir les renvoyer (typing dans la liste des MP).
+//! Phoenix n'a pas d'emplacement pour une icône : selon la config, les icônes
+//! sont ajoutées juste après le pseudo (`global_name` des objets utilisateur
+//! envoyés à Phoenix) et/ou au début du statut personnalisé.
+//!
+//! On garde une copie propre (sans icônes) des présences et des utilisateurs :
+//! quand quelqu'un change d'appareil ou se déconnecte, Phoenix reçoit son nom
+//! d'origine avec les bonnes icônes.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
+use crate::config::PlatformIndicatorsConfig;
 use crate::state::{App, Session};
 use crate::util::snowflake;
 
 const CUSTOM_STATUS: u64 = 4;
+/// Nombre maximum de présences renvoyées d'un coup au démarrage.
+const SYNC_LIMIT: usize = 1500;
 
 /// Icônes des appareils connectés, dans l'ordre PC, mobile, web, console.
 pub fn platform_icons(client_status: &Value) -> String {
@@ -29,6 +35,18 @@ pub fn platform_icons(client_status: &Value) -> String {
     icons
 }
 
+/// Icônes à afficher pour une présence (vide si hors ligne).
+fn presence_icons(p: &Value) -> String {
+    match p["status"].as_str().unwrap_or("offline") {
+        "offline" | "invisible" => String::new(),
+        _ => platform_icons(&p["client_status"]),
+    }
+}
+
+fn icons_for(s: &Session, user: u64) -> String {
+    s.presences.get(&user).map(presence_icons).unwrap_or_default()
+}
+
 pub fn presence_user_id(p: &Value) -> Option<u64> {
     snowflake(&p["user"]["id"]).or_else(|| snowflake(&p["user_id"]))
 }
@@ -40,14 +58,30 @@ fn now_ms() -> u64 {
         .unwrap_or_default()
 }
 
-/// Ajoute « ✍️ écrit… » et/ou les icônes d'appareil devant le statut personnalisé.
-pub fn decorate(p: &mut Value, typing: bool, platforms: bool) -> bool {
-    let status = p["status"].as_str().unwrap_or("offline");
-    let icons = if platforms && status != "offline" && status != "invisible" {
-        platform_icons(&p["client_status"])
-    } else {
-        String::new()
-    };
+/// Mémorise un objet utilisateur complet (avec `username`), tel que reçu.
+fn remember_user(s: &mut Session, user: &Value) {
+    if let (Some(id), true) = (snowflake(&user["id"]), user.get("username").is_some_and(Value::is_string)) {
+        s.users_full.insert(id, user.clone());
+    }
+}
+
+/// Ajoute les icônes après le nom affiché (`global_name`, ou à défaut `username`).
+fn decorate_user_name(user: &mut Value, icons: &str) -> bool {
+    if icons.is_empty() {
+        return false;
+    }
+    let base = user["global_name"]
+        .as_str()
+        .filter(|n| !n.trim().is_empty())
+        .or_else(|| user["username"].as_str())
+        .map(str::to_string);
+    let Some(base) = base else { return false };
+    user["global_name"] = Value::String(format!("{base} {icons}"));
+    true
+}
+
+/// Ajoute « ✍️ écrit… » et/ou les icônes devant le statut personnalisé.
+pub fn decorate_status(p: &mut Value, typing: bool, icons: &str) -> bool {
     let mut prefix = String::new();
     if typing {
         prefix.push_str("✍️ écrit…");
@@ -56,7 +90,7 @@ pub fn decorate(p: &mut Value, typing: bool, platforms: bool) -> bool {
         if !prefix.is_empty() {
             prefix.push(' ');
         }
-        prefix.push_str(&icons);
+        prefix.push_str(icons);
     }
     if prefix.is_empty() {
         return false;
@@ -95,98 +129,256 @@ pub fn is_typing_in_dm(s: &Session, user: u64) -> bool {
         .any(|(channel, users)| !s.group_dms.contains_key(channel) && users.contains_key(&user))
 }
 
-/// Parcourt un événement, mémorise et décore toutes les présences qu'il contient.
-/// Renvoie le nombre de présences modifiées.
-pub fn decorate_all(app: &App, v: &mut Value) -> usize {
-    let platforms = app.cfg.platform_indicators.enabled;
-    let mut s = app.session.lock().unwrap();
-    walk(&mut s, v, platforms)
+/// Décore une présence (objet avec `status` et `client_status`).
+fn handle_presence(s: &mut Session, cfg: &PlatformIndicatorsConfig, p: &mut Value) -> bool {
+    let Some(uid) = presence_user_id(p) else { return false };
+    if Some(uid) == s.self_id {
+        return false;
+    }
+    s.presences.insert(uid, p.clone());
+    remember_user(s, &p["user"]);
+    let icons = presence_icons(p);
+    let mut changed = false;
+
+    if cfg.on_name() && p.get("user").is_some_and(Value::is_object) {
+        // Objet utilisateur partiel ({id}) : on le complète avec la copie
+        // connue pour que Phoenix reçoive aussi le nom (avec ou sans icônes).
+        if p["user"].get("username").is_none() {
+            if let Some(full) = s.users_full.get(&uid) {
+                p["user"] = full.clone();
+                changed = true;
+            }
+        }
+        changed |= decorate_user_name(&mut p["user"], &icons);
+    }
+    let typing = is_typing_in_dm(s, uid);
+    let status_icons = if cfg.on_status() { icons.as_str() } else { "" };
+    changed |= decorate_status(p, typing, status_icons);
+    changed
 }
 
-fn walk(s: &mut Session, v: &mut Value, platforms: bool) -> usize {
-    let is_presence = v.as_object().is_some_and(|o| {
+fn is_presence(v: &Value) -> bool {
+    v.as_object().is_some_and(|o| {
         o.get("client_status").is_some_and(Value::is_object) && o.get("status").is_some_and(Value::is_string)
-    });
-    if is_presence {
-        let Some(uid) = presence_user_id(v) else { return 0 };
-        if Some(uid) == s.self_id {
-            return 0;
+    })
+}
+
+fn is_member(v: &Value) -> bool {
+    v.as_object().is_some_and(|o| {
+        o.get("user").is_some_and(|u| u.get("id").is_some()) && o.get("presence").is_some_and(Value::is_object)
+    })
+}
+
+fn walk(s: &mut Session, cfg: &PlatformIndicatorsConfig, v: &mut Value) -> usize {
+    if is_presence(v) {
+        return usize::from(handle_presence(s, cfg, v));
+    }
+    if is_member(v) {
+        // Membre de la liste des membres : sa présence d'abord, puis son nom.
+        remember_user(s, &v["user"]);
+        let mut n = walk(s, cfg, &mut v["presence"]);
+        let Some(uid) = snowflake(&v["user"]["id"]) else { return n };
+        if Some(uid) == s.self_id || !cfg.on_name() {
+            return n;
         }
-        s.presences.insert(uid, v.clone());
-        let typing = is_typing_in_dm(s, uid);
-        return usize::from(decorate(v, typing, platforms));
+        let icons = icons_for(s, uid);
+        if decorate_user_name(&mut v["user"], &icons) {
+            n += 1;
+        }
+        if let Some(nick) = v["nick"].as_str().filter(|n| !n.is_empty()).map(str::to_string) {
+            if !icons.is_empty() {
+                v["nick"] = Value::String(format!("{nick} {icons}"));
+            }
+        }
+        return n;
     }
     match v {
-        Value::Object(obj) => obj.values_mut().map(|c| walk(s, c, platforms)).sum(),
-        Value::Array(list) => list.iter_mut().map(|c| walk(s, c, platforms)).sum(),
+        Value::Object(obj) => obj.values_mut().map(|c| walk(s, cfg, c)).sum(),
+        Value::Array(list) => list.iter_mut().map(|c| walk(s, cfg, c)).sum(),
         _ => 0,
     }
 }
 
-/// Présence à envoyer à Phoenix pour `user` (pour afficher ou retirer « écrit… »).
+/// Parcourt un événement, mémorise et décore toutes les présences et membres.
+/// Renvoie le nombre d'éléments modifiés.
+pub fn decorate_all(app: &App, v: &mut Value) -> usize {
+    let mut s = app.session.lock().unwrap();
+    walk(&mut s, &app.cfg.platform_indicators, v)
+}
+
+/// Auteur d'un message (et son pseudo de serveur) : icônes après le nom.
+pub fn decorate_message_author(app: &App, msg: &mut Value) -> bool {
+    let cfg = &app.cfg.platform_indicators;
+    if !cfg.on_name() {
+        return false;
+    }
+    let mut s = app.session.lock().unwrap();
+    let Some(uid) = snowflake(&msg["author"]["id"]) else { return false };
+    if Some(uid) == s.self_id {
+        return false;
+    }
+    remember_user(&mut s, &msg["author"]);
+    let icons = icons_for(&s, uid);
+    if icons.is_empty() {
+        return false;
+    }
+    let mut changed = decorate_user_name(&mut msg["author"], &icons);
+    if let Some(nick) = msg["member"]["nick"].as_str().filter(|n| !n.is_empty()).map(str::to_string) {
+        msg["member"]["nick"] = Value::String(format!("{nick} {icons}"));
+        changed = true;
+    }
+    changed
+}
+
+/// Mémorise les utilisateurs d'une liste de salons privés (destinataires).
+pub fn remember_recipients(app: &App, channels: &[Value]) {
+    let mut s = app.session.lock().unwrap();
+    for c in channels {
+        if let Some(list) = c["recipients"].as_array() {
+            for u in list {
+                remember_user(&mut s, u);
+            }
+        }
+    }
+}
+
+/// Présence à envoyer à Phoenix pour `user` (nom avec icônes, statut, typing).
 pub fn presence_event(app: &App, user: u64) -> Value {
+    let cfg = &app.cfg.platform_indicators;
     let s = app.session.lock().unwrap();
     let typing = is_typing_in_dm(&s, user);
-    let mut p = match s.presences.get(&user) {
+    let known = s.presences.get(&user);
+    let user_obj = s.users_full.get(&user).cloned().unwrap_or_else(|| json!({"id": user.to_string()}));
+    let mut p = match known {
         Some(known) => json!({
-            "user": {"id": user.to_string()},
+            "user": user_obj,
             "status": known.get("status").cloned().unwrap_or_else(|| json!("online")),
             "client_status": known.get("client_status").cloned().unwrap_or_else(|| json!({})),
             "activities": known.get("activities").cloned().unwrap_or_else(|| json!([])),
         }),
         None => json!({
-            "user": {"id": user.to_string()},
+            "user": user_obj,
             "status": if typing { "online" } else { "offline" },
             "client_status": {},
             "activities": [],
         }),
     };
-    decorate(&mut p, typing, app.cfg.platform_indicators.enabled);
+    let icons = presence_icons(&p);
+    if cfg.on_name() {
+        decorate_user_name(&mut p["user"], &icons);
+    }
+    decorate_status(&mut p, typing, if cfg.on_status() { &icons } else { "" });
     p
+}
+
+/// Renvoie à Phoenix la présence (avec le nom décoré) des gens connectés dont on
+/// connaît l'objet utilisateur : sans ça, la liste des MP n'aurait les icônes
+/// qu'au prochain changement de statut de chacun.
+pub fn sync_names(app: &App) {
+    if !app.cfg.platform_indicators.on_name() || app.injector.lock().unwrap().is_none() {
+        return;
+    }
+    let users: Vec<u64> = {
+        let s = app.session.lock().unwrap();
+        s.presences
+            .iter()
+            .filter(|(id, p)| !presence_icons(p).is_empty() && s.users_full.contains_key(id))
+            .map(|(id, _)| *id)
+            .take(SYNC_LIMIT)
+            .collect()
+    };
+    for user in &users {
+        app.inject("PRESENCE_UPDATE", presence_event(app, *user));
+    }
+    if !users.is_empty() {
+        tracing::debug!("indicateur d'appareil : {} nom(s) mis à jour", users.len());
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::PlatformStyle;
+
+    fn cfg(style: PlatformStyle) -> PlatformIndicatorsConfig {
+        PlatformIndicatorsConfig { enabled: true, style }
+    }
 
     #[test]
-    fn adds_device_to_custom_status() {
+    fn adds_device_after_name() {
+        let mut s = Session::default();
+        let mut p = json!({
+            "user": {"id": "2", "username": "caca", "global_name": "Cacaplyn"},
+            "status": "online", "client_status": {"mobile": "online"}, "activities": []
+        });
+        assert!(handle_presence(&mut s, &cfg(PlatformStyle::Name), &mut p));
+        assert_eq!(p["user"]["global_name"], "Cacaplyn 📱");
+        assert!(p["activities"].as_array().unwrap().is_empty());
+        // La copie gardée reste propre.
+        assert_eq!(s.users_full[&2]["global_name"], "Cacaplyn");
+    }
+
+    #[test]
+    fn partial_user_is_completed_and_cleaned_when_offline() {
+        let mut s = Session::default();
+        s.users_full.insert(2, json!({"id": "2", "username": "rick", "global_name": null}));
+        let mut p = json!({"user": {"id": "2"}, "status": "offline", "client_status": {}, "activities": []});
+        assert!(handle_presence(&mut s, &cfg(PlatformStyle::Name), &mut p));
+        assert_eq!(p["user"]["username"], "rick");
+        assert!(p["user"]["global_name"].is_null());
+
+        let mut p = json!({"user": {"id": "2"}, "status": "dnd", "client_status": {"desktop": "dnd", "web": "dnd"}, "activities": []});
+        handle_presence(&mut s, &cfg(PlatformStyle::Name), &mut p);
+        assert_eq!(p["user"]["global_name"], "rick 💻🌐");
+    }
+
+    #[test]
+    fn status_style_uses_custom_status() {
+        let mut s = Session::default();
         let mut p = json!({
             "user": {"id": "2"}, "status": "online",
             "client_status": {"mobile": "online", "desktop": "idle"},
             "activities": [{"type": 4, "name": "Custom Status", "state": "Robux shop in bio"}]
         });
-        assert!(decorate(&mut p, false, true));
+        handle_presence(&mut s, &cfg(PlatformStyle::Status), &mut p);
         assert_eq!(p["activities"][0]["state"], "💻📱 Robux shop in bio");
     }
 
     #[test]
-    fn creates_custom_status_when_missing() {
+    fn typing_creates_custom_status() {
         let mut p = json!({"user": {"id": "2"}, "status": "dnd", "client_status": {"web": "dnd"}, "activities": [{"type": 0, "name": "Jeu"}]});
-        assert!(decorate(&mut p, true, true));
-        assert_eq!(p["activities"][0]["type"], 4);
-        assert_eq!(p["activities"][0]["state"], "✍️ écrit… 🌐");
+        assert!(decorate_status(&mut p, true, ""));
+        assert_eq!(p["activities"][0]["state"], "✍️ écrit…");
         assert_eq!(p["activities"][1]["name"], "Jeu");
     }
 
     #[test]
-    fn offline_users_are_left_alone() {
-        let mut p = json!({"user": {"id": "2"}, "status": "offline", "client_status": {}, "activities": []});
-        assert!(!decorate(&mut p, false, true));
+    fn member_list_items_get_icons() {
+        let app = App::for_tests();
+        app.session.lock().unwrap().self_id = Some(1);
+        let mut ev = json!({"ops": [{"op": "SYNC", "items": [
+            {"member": {"nick": "Le boss", "user": {"id": "2", "username": "bob", "global_name": "Bob"},
+                        "presence": {"user": {"id": "2"}, "status": "online", "client_status": {"desktop": "online"}, "activities": []}}},
+            {"member": {"nick": null, "user": {"id": "1", "username": "moi"},
+                        "presence": {"user": {"id": "1"}, "status": "online", "client_status": {"desktop": "online"}, "activities": []}}}
+        ]}]});
+        assert!(decorate_all(&app, &mut ev) > 0);
+        let items = &ev["ops"][0]["items"];
+        assert_eq!(items[0]["member"]["user"]["global_name"], "Bob 💻");
+        assert_eq!(items[0]["member"]["nick"], "Le boss 💻");
+        assert_eq!(items[1]["member"]["user"]["username"], "moi");
+        assert!(items[1]["member"]["user"].get("global_name").is_none());
     }
 
     #[test]
-    fn walks_nested_presences() {
+    fn message_author_gets_icons() {
         let app = App::for_tests();
-        app.session.lock().unwrap().self_id = Some(1);
-        let mut ev = json!({
-            "merged_presences": {
-                "friends": [{"user_id": "2", "status": "online", "client_status": {"desktop": "online"}, "activities": []}],
-                "guilds": [[{"user_id": "1", "status": "online", "client_status": {"desktop": "online"}, "activities": []}]]
-            }
-        });
-        assert_eq!(decorate_all(&app, &mut ev), 1);
-        assert_eq!(ev["merged_presences"]["friends"][0]["activities"][0]["state"], "💻");
-        assert!(app.session.lock().unwrap().presences.contains_key(&2));
+        app.session.lock().unwrap().presences.insert(
+            2,
+            json!({"user": {"id": "2"}, "status": "online", "client_status": {"mobile": "online"}}),
+        );
+        let mut msg = json!({"author": {"id": "2", "username": "rick", "global_name": "Rick"}, "content": "yo"});
+        assert!(decorate_message_author(&app, &mut msg));
+        assert_eq!(msg["author"]["global_name"], "Rick 📱");
     }
 }

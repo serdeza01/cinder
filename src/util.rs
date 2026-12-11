@@ -32,6 +32,26 @@ pub fn query_params(query: Option<&str>) -> HashMap<String, String> {
         .collect()
 }
 
+/// Décode un segment d'URL (`%F0%9F%97%91` → 🗑).
+pub fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    let hex = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push(hi * 16 + lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// Structure d'une valeur JSON (noms des champs et types, jamais les valeurs).
 pub fn shape(v: &Value, depth: usize) -> String {
     match v {

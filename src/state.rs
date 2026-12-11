@@ -34,6 +34,10 @@ pub struct Session {
     pub users: HashMap<u64, String>,
     /// Dernière présence connue de chaque utilisateur, telle que Discord l'a envoyée.
     pub presences: HashMap<u64, Value>,
+    /// Derniers objets utilisateur complets reçus (noms d'origine, sans icônes).
+    pub users_full: HashMap<u64, Value>,
+    /// Ton propre objet utilisateur (READY).
+    pub self_user: Option<Value>,
     /// Qui écrit où : salon privé → (utilisateur → fin prévue).
     pub typing: HashMap<u64, HashMap<u64, Instant>>,
 }

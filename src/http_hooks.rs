@@ -15,8 +15,9 @@ use hyper::body::{Frame, Incoming};
 use tracing::{debug, info, warn};
 
 use crate::cdn_cache::AttachmentKey;
-use crate::plugins::{message_logger, mutual_groups, silent_typing};
+use crate::plugins::{commands, message_logger, mutual_groups, silent_typing};
 use crate::state::App;
+use crate::util::percent_decode;
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 pub type Body = UnsyncBoxBody<Bytes, BoxError>;
@@ -35,6 +36,8 @@ pub fn empty() -> Body {
 pub enum Route {
     Typing { channel_id: u64 },
     MessageList { channel_id: u64 },
+    SendMessage { channel_id: u64 },
+    Reaction { channel_id: u64, message_id: u64, emoji: String },
     Profile { user_id: u64 },
     Attachment(AttachmentKey),
     Other,
@@ -69,6 +72,13 @@ impl Route {
             return match (method.as_str(), segs.as_slice()) {
                 ("POST", ["channels", c, "typing"]) => id(c).map_or(Route::Other, |channel_id| Route::Typing { channel_id }),
                 ("GET", ["channels", c, "messages"]) => id(c).map_or(Route::Other, |channel_id| Route::MessageList { channel_id }),
+                ("POST", ["channels", c, "messages"]) => id(c).map_or(Route::Other, |channel_id| Route::SendMessage { channel_id }),
+                ("PUT", ["channels", c, "messages", m, "reactions", emoji, "@me"]) => match (id(c), id(m)) {
+                    (Some(channel_id), Some(message_id)) => {
+                        Route::Reaction { channel_id, message_id, emoji: percent_decode(emoji) }
+                    }
+                    _ => Route::Other,
+                },
                 ("GET", ["users", u, "profile"]) => id(u).map_or(Route::Other, |user_id| Route::Profile { user_id }),
                 _ => Route::Other,
             };
@@ -124,8 +134,29 @@ pub async fn handle(req: Request<Incoming>, host: String, app: Arc<App>) -> Resu
         }
     }
 
+    // Réaction 🗑️ sur un message avec historique : on l'oublie, rien ne part chez Discord.
+    if let Route::Reaction { channel_id, message_id, emoji } = &route {
+        if commands::is_trash_emoji(emoji) {
+            match commands::forget_message(&app, *message_id) {
+                Ok(true) => {
+                    commands::remove_own_reaction(&app, *channel_id, *message_id, emoji);
+                    return Ok(Response::builder().status(StatusCode::NO_CONTENT).body(empty())?);
+                }
+                Ok(false) => {}
+                Err(e) => warn!("oubli d'un message : {e:#}"),
+            }
+        }
+    }
+
     let rewrite = route.rewrites_json(&app);
     let body_bytes = body.collect().await?.to_bytes();
+
+    // Commande `!cinder …` : exécutée ici, jamais envoyée à Discord.
+    if let Route::SendMessage { channel_id } = route {
+        if let Some(resp) = run_command(&app, channel_id, &parts.headers, &body_bytes)? {
+            return Ok(resp);
+        }
+    }
     let path_and_query = parts.uri.path_and_query().map(|p| p.as_str()).unwrap_or("/");
     let url = format!("https://{host}{path_and_query}");
 
@@ -215,6 +246,31 @@ pub async fn handle(req: Request<Incoming>, host: String, app: Arc<App>) -> Resu
     }
 }
 
+fn run_command(app: &Arc<App>, channel_id: u64, headers: &HeaderMap, body: &Bytes) -> Result<Option<Response<Body>>> {
+    let is_json = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.starts_with("application/json"));
+    if !is_json {
+        return Ok(None);
+    }
+    let Ok(payload) = serde_json::from_slice::<serde_json::Value>(body) else { return Ok(None) };
+    let Some(content) = payload["content"].as_str() else { return Ok(None) };
+    if !commands::is_command(content) {
+        return Ok(None);
+    }
+    let text = commands::run(app, channel_id, content)?;
+    let msg = commands::reply(app, channel_id, &text, payload["nonce"].clone());
+    let bytes = serde_json::to_vec(&msg)?;
+    Ok(Some(
+        Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::CONTENT_LENGTH, bytes.len())
+            .body(full(bytes))?,
+    ))
+}
+
 fn is_encoded(headers: &HeaderMap) -> bool {
     headers
         .get(header::CONTENT_ENCODING)
@@ -288,7 +344,14 @@ mod tests {
             Route::Profile { user_id: 42 }
         );
         assert_eq!(Route::classify("discord.com", &get, "/api/v9/users/@me/profile", None), Route::Other);
-        assert_eq!(Route::classify("discord.com", &post, "/api/v9/channels/123/messages", None), Route::Other);
+        assert_eq!(
+            Route::classify("discord.com", &post, "/api/v9/channels/123/messages", None),
+            Route::SendMessage { channel_id: 123 }
+        );
+        assert_eq!(
+            Route::classify("discord.com", &Method::PUT, "/api/v9/channels/1/messages/2/reactions/%F0%9F%97%91%EF%B8%8F/@me", None),
+            Route::Reaction { channel_id: 1, message_id: 2, emoji: "🗑️".to_string() }
+        );
         assert!(matches!(
             Route::classify("cdn.discordapp.com", &get, "/attachments/1/2/a.png", None),
             Route::Attachment(_)

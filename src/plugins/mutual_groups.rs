@@ -14,7 +14,8 @@ use serde::Deserialize;
 use serde_json::Value;
 use tracing::{debug, info, warn};
 
-use crate::plugins::typing;
+use crate::config::MutualGroupsFormat;
+use crate::plugins::{presence, typing};
 use crate::state::{App, GroupDm, Session};
 use crate::util::snowflake;
 
@@ -25,16 +26,11 @@ struct ReadyEnvelope {
 
 #[derive(Deserialize)]
 struct ReadyData {
-    user: IdOnly,
+    user: Value,
     #[serde(default)]
     private_channels: Vec<PrivateChannel>,
     #[serde(default)]
     users: Vec<UserLite>,
-}
-
-#[derive(Deserialize)]
-struct IdOnly {
-    id: String,
 }
 
 #[derive(Deserialize)]
@@ -78,11 +74,12 @@ pub fn on_ready(app: &App, raw: &[u8]) -> Result<()> {
     let d = ready.d;
     app.channels_loaded.store(false, Ordering::Relaxed);
     let mut s = app.session.lock().unwrap();
-    let self_id = d.user.id.parse().ok();
+    let self_id = snowflake(&d.user["id"]);
     if s.self_id != self_id {
         *s = Session::default();
     }
     s.self_id = self_id;
+    s.self_user = Some(d.user);
     for u in &d.users {
         if let (Ok(id), Some(name)) = (u.id.parse(), u.display()) {
             s.users.insert(id, name);
@@ -181,6 +178,8 @@ pub fn load_private_channels(app: &App, channels: &[Value]) {
         s.group_dms.len()
     );
     drop(s);
+    presence::remember_recipients(app, channels);
+    presence::sync_names(app);
     typing::restore_renamed_groups(app);
 }
 
@@ -277,20 +276,34 @@ pub(crate) fn group_label(s: &Session, g: &GroupDm) -> String {
     label
 }
 
-/// Noms des groupes privés que tu partages avec `user_id`.
-pub fn groups_with(app: &App, user_id: u64) -> Vec<String> {
+/// Groupes privés (id, nom) que tu partages avec `user_id`, triés par nom.
+pub fn groups_with(app: &App, user_id: u64) -> Vec<(u64, String)> {
     let s = app.session.lock().unwrap();
     if s.self_id == Some(user_id) {
         return Vec::new();
     }
-    let mut out: Vec<String> = s
+    let mut out: Vec<(u64, String)> = s
         .group_dms
-        .values()
-        .filter(|g| g.recipients.contains(&user_id))
-        .map(|g| group_label(&s, g))
+        .iter()
+        .filter(|(_, g)| g.recipients.contains(&user_id))
+        .map(|(id, g)| (*id, group_label(&s, g)))
         .collect();
-    out.sort_by_key(|n| n.to_lowercase());
+    out.sort_by_key(|(_, n)| n.to_lowercase());
     out
+}
+
+/// Texte ajouté à la bio : un groupe par ligne, cliquable selon le format choisi.
+fn bio_block(groups: &[(u64, String)], format: MutualGroupsFormat) -> String {
+    let mut block = format!("👥 **Groupes en commun ({})**", groups.len());
+    for (id, name) in groups {
+        block.push('\n');
+        block.push_str(&match format {
+            MutualGroupsFormat::Mentions => format!("<#{id}>"),
+            MutualGroupsFormat::Links => format!("[{name}](https://discord.com/channels/@me/{id})"),
+            MutualGroupsFormat::Text => format!("• {name}"),
+        });
+    }
+    block
 }
 
 /// Ajoute la liste des groupes en commun à la bio du profil.
@@ -310,7 +323,7 @@ pub fn patch_profile(app: &App, user_id: u64, body: &[u8]) -> Result<Option<Vec<
         );
         return Ok(None);
     }
-    let block = format!("👥 Groupes en commun ({}) : {}", groups.len(), groups.join(" • "));
+    let block = bio_block(&groups, app.cfg.mutual_groups.format);
 
     let mut patched = append_bio(v.get_mut("user_profile"), &block);
     if v["user"]["bio"].is_string() {
@@ -344,6 +357,10 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn names(app: &App, user: u64) -> Vec<String> {
+        groups_with(app, user).into_iter().map(|(_, n)| n).collect()
+    }
+
     fn ready() -> Vec<u8> {
         serde_json::to_vec(&json!({
             "op": 0, "t": "READY", "s": 1,
@@ -372,12 +389,12 @@ mod tests {
         on_ready(&app, &ready()).unwrap();
         assert_eq!(app.self_id(), Some(1));
         assert!(app.is_private_channel(10));
-        assert_eq!(groups_with(&app, 2), vec!["Alice, carl".to_string(), "Les potes".to_string()]);
-        assert_eq!(groups_with(&app, 4), vec!["Alice, carl".to_string()]);
+        assert_eq!(names(&app, 2), vec!["Alice, carl", "Les potes"]);
+        assert_eq!(names(&app, 4), vec!["Alice, carl"]);
         assert!(groups_with(&app, 1).is_empty());
 
         on_channel_event(&app, "CHANNEL_RECIPIENT_REMOVE", &json!({"channel_id": "20", "user": {"id": "2"}}));
-        assert_eq!(groups_with(&app, 2), vec!["Alice, carl".to_string()]);
+        assert_eq!(names(&app, 2), vec!["Alice, carl"]);
         on_channel_event(&app, "CHANNEL_CREATE", &json!({"id": "50", "type": 3, "name": "Nouveau", "recipients": [{"id": "2", "username": "alice"}]}));
         assert_eq!(groups_with(&app, 2).len(), 2);
         on_channel_event(&app, "CHANNEL_DELETE", &json!({"id": "50", "type": 3}));
@@ -398,7 +415,7 @@ mod tests {
                 json!({"id": "10", "type": 1, "recipients": [{"id": "2", "username": "alice"}]}),
             ],
         );
-        assert_eq!(groups_with(&app, 2), vec!["Squad".to_string()]);
+        assert_eq!(names(&app, 2), vec!["Squad"]);
         assert!(app.is_private_channel(10));
     }
 
@@ -413,7 +430,7 @@ mod tests {
         }))
         .unwrap();
         let out: Value = serde_json::from_slice(&patch_profile(&app, 3, &body).unwrap().unwrap()).unwrap();
-        assert_eq!(out["user_profile"]["bio"], "salut\n\n👥 Groupes en commun (2) : bob • Les potes");
+        assert_eq!(out["user_profile"]["bio"], "salut\n\n👥 **Groupes en commun (2)**\n<#40>\n<#20>");
         assert_eq!(out["user"]["bio"], out["user_profile"]["bio"]);
         assert!(out["user_profile"]["accent_color"].is_null());
 

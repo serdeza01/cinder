@@ -1,6 +1,7 @@
 //! Plugins : ils agissent sur les événements du gateway et sur certaines
 //! réponses de l'API, jamais sur le binaire de Phoenix.
 
+pub mod commands;
 pub mod message_logger;
 pub mod mutual_groups;
 pub mod presence;
@@ -103,10 +104,15 @@ fn dispatch(app: &Arc<App>, t: &str, v: &mut Value) -> Result<Action> {
     match t {
         "MESSAGE_CREATE" => {
             typing::on_message_create(app, d);
+            // Enregistré tel quel d'abord, décoré ensuite.
             message_logger::on_create(app, d)?;
-            Ok(Action::Pass)
+            Ok(if presence::decorate_message_author(app, d) { Action::Modified } else { Action::Pass })
         }
-        "MESSAGE_UPDATE" => Ok(if message_logger::on_update(app, d)? { Action::Modified } else { Action::Pass }),
+        "MESSAGE_UPDATE" => {
+            let content = message_logger::on_update(app, d)?;
+            let author = presence::decorate_message_author(app, d);
+            Ok(if content || author { Action::Modified } else { Action::Pass })
+        }
         "MESSAGE_DELETE" => Ok(match message_logger::on_delete(app, d)? {
             Some(msg) => Action::Replace(vec![dispatch_event("MESSAGE_UPDATE", &seq, msg)]),
             None => Action::Pass,
@@ -132,7 +138,12 @@ fn dispatch(app: &Arc<App>, t: &str, v: &mut Value) -> Result<Action> {
             Ok(Action::Pass)
         }
         "PRESENCE_UPDATE" | "READY_SUPPLEMENTAL" | "GUILD_MEMBER_LIST_UPDATE" | "GUILD_MEMBERS_CHUNK" => {
-            Ok(if presence::decorate_all(app, d) > 0 { Action::Modified } else { Action::Pass })
+            let changed = presence::decorate_all(app, d) > 0;
+            if t == "READY_SUPPLEMENTAL" {
+                // Les présences sont connues : on renvoie les noms avec leurs icônes.
+                presence::sync_names(app);
+            }
+            Ok(if changed { Action::Modified } else { Action::Pass })
         }
         "DELETED_ENTITY_IDS" => Ok(Action::Pass),
         _ => {

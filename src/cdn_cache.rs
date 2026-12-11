@@ -113,6 +113,11 @@ impl AttachmentCache {
         None
     }
 
+    /// Supprime toutes les copies d'une pièce jointe.
+    pub fn remove(&self, attachment_id: u64) {
+        let _ = std::fs::remove_dir_all(self.dir.join(attachment_id.to_string()));
+    }
+
     /// Supprime les copies les plus anciennes au-delà de la taille maximale.
     pub fn prune(&self) -> Result<()> {
         let max = self.cfg.max_cache_mb * 1024 * 1024;

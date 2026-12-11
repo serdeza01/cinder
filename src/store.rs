@@ -170,6 +170,34 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// Messages ayant un historique (supprimés ou modifiés), éventuellement d'un seul salon.
+    /// Renvoie (message, a des anciennes versions).
+    pub fn logged(&self, channel_id: Option<u64>, limit: usize) -> Result<Vec<(Stored, bool)>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare_cached(
+            "SELECT m.id, m.channel_id, m.content, m.json, m.deleted_at,
+                    EXISTS (SELECT 1 FROM edits e WHERE e.message_id = m.id)
+             FROM messages m
+             WHERE (?1 IS NULL OR m.channel_id = ?1)
+               AND (m.deleted_at IS NOT NULL OR m.id IN (SELECT message_id FROM edits))
+             ORDER BY m.id DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(
+            params![channel_id.map(|c| c as i64), limit as i64],
+            |r| Ok((row_to_stored(r)?, r.get::<_, bool>(5)?)),
+        )?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Oublie un message et ses anciennes versions. Renvoie ce qu'il était.
+    pub fn forget(&self, id: u64) -> Result<Option<(Stored, bool)>> {
+        let conn = self.conn.lock().unwrap();
+        let Some(stored) = get_in(&conn, id)? else { return Ok(None) };
+        let had_edits = conn.execute("DELETE FROM edits WHERE message_id = ?1", params![id as i64])? > 0;
+        conn.execute("DELETE FROM messages WHERE id = ?1", params![id as i64])?;
+        Ok(Some((stored, had_edits)))
+    }
+
     /// Groupes dont le nom affiché dans Phoenix a été modifié (typing) et pas
     /// encore restauré : sert à réparer l'affichage après un arrêt brutal.
     pub fn set_group_renamed(&self, channel_id: u64, renamed: bool) -> Result<()> {

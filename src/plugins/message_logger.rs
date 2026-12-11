@@ -16,9 +16,10 @@ use serde_json::Value;
 use tracing::{debug, info};
 
 use crate::cdn_cache;
+use crate::plugins::presence;
 use crate::config::{DeletedStyle, MessageLoggerConfig};
 use crate::state::App;
-use crate::store::Observed;
+use crate::store::{Observed, Stored};
 use crate::util::{one_line, query_params, snowflake};
 
 /// Faut-il enregistrer ce message ? (`msg` doit contenir l'auteur.)
@@ -147,8 +148,7 @@ fn keep_deleted(app: &App, id: u64, event: &Value) -> Result<Option<Value>> {
     let stored = app.store.mark_deleted(id)?.unwrap_or(stored);
     let history = if cfg.log_edits { app.store.history(id)? } else { Vec::new() };
 
-    let mut msg = stored.json.clone();
-    msg["content"] = Value::String(decorate(&stored.content, &history, true, cfg, &stored.json));
+    let mut msg = deleted_view(&stored, &history, cfg);
     if msg.get("channel_id").is_none() {
         msg["channel_id"] = Value::String(stored.channel_id.to_string());
     }
@@ -158,11 +158,23 @@ fn keep_deleted(app: &App, id: u64, event: &Value) -> Result<Option<Value>> {
     Ok(Some(msg))
 }
 
+/// Message supprimé tel qu'on le réaffiche dans Phoenix.
+fn deleted_view(stored: &Stored, history: &[String], cfg: &MessageLoggerConfig) -> Value {
+    let mut msg = stored.json.clone();
+    msg["content"] = Value::String(decorate(&stored.content, history, true, cfg, &stored.json));
+    if cfg.deleted_style != DeletedStyle::Subtext {
+        // Les anciennes versions sont déjà dans le bloc : pas besoin de « (edited) ».
+        msg["edited_timestamp"] = Value::Null;
+    }
+    msg
+}
+
 fn channel_of(d: &Value) -> String {
     d["channel_id"].as_str().unwrap_or("?").to_string()
 }
 
 const ANSI_RED: &str = "\u{1b}[31m";
+const ANSI_GREY: &str = "\u{1b}[30m";
 
 /// Texte lisible dans un bloc de code : mentions et émojis personnalisés
 /// remplacés par leur nom (sinon `<@123…>` s'afficherait tel quel).
@@ -198,12 +210,13 @@ pub fn decorate(content: &str, history: &[String], deleted: bool, cfg: &MessageL
     let shown = &history[start..];
 
     if deleted && cfg.deleted_style != DeletedStyle::Subtext {
-        let (fence, prefix) = match cfg.deleted_style {
-            DeletedStyle::Diff => ("```diff\n", "- "),
-            _ => ("```ansi\n", ANSI_RED),
+        // Anciennes versions en gris, contenu supprimé en rouge.
+        let (fence, old_prefix, prefix) = match cfg.deleted_style {
+            DeletedStyle::Diff => ("```diff\n", "  ", "- "),
+            _ => ("```ansi\n", ANSI_GREY, ANSI_RED),
         };
         let mut block = String::from(fence);
-        let mut push = |text: &str| {
+        let mut push = |text: &str, prefix: &str| {
             for line in text.lines() {
                 block.push_str(prefix);
                 block.push_str(line);
@@ -211,15 +224,15 @@ pub fn decorate(content: &str, history: &[String], deleted: bool, cfg: &MessageL
             }
         };
         if start > 0 {
-            push(&format!("… {start} version(s) plus ancienne(s)"));
+            push(&format!("… {start} version(s) plus ancienne(s)"), old_prefix);
         }
         for old in shown {
-            push(&format!("{} (modifié)", plain(old, msg)));
+            push(&plain(old, msg), old_prefix);
         }
         if content.trim().is_empty() {
-            push("🗑️ pièce jointe supprimée");
+            push("🗑️ pièce jointe supprimée", prefix);
         } else {
-            push(&plain(content, msg));
+            push(&plain(content, msg), prefix);
         }
         block.push_str("```");
         return block;
@@ -295,9 +308,7 @@ pub fn patch_message_list(app: &App, channel_id: u64, query: Option<&str>, body:
                     continue;
                 }
                 let history = if cfg.log_edits { app.store.history(stored.id)? } else { Vec::new() };
-                let mut m = stored.json.clone();
-                m["content"] = Value::String(decorate(&stored.content, &history, true, cfg, &stored.json));
-                msgs.push(m);
+                msgs.push(deleted_view(&stored, &history, cfg));
                 inserted += 1;
             }
             if inserted > 0 {
@@ -306,6 +317,11 @@ pub fn patch_message_list(app: &App, channel_id: u64, query: Option<&str>, body:
                 changed = true;
             }
         }
+    }
+
+    // Icônes d'appareil après le nom des auteurs (après l'enregistrement, qui reste propre).
+    for m in msgs.iter_mut() {
+        changed |= presence::decorate_message_author(app, m);
     }
 
     Ok(if changed { Some(serde_json::to_vec(&msgs)?) } else { None })
@@ -336,7 +352,7 @@ mod tests {
         // Supprimé : tout en rouge.
         assert_eq!(
             decorate("a\nb", &["v0".into()], true, &cfg, &m),
-            "```ansi\n\u{1b}[31mv0 (modifié)\n\u{1b}[31ma\n\u{1b}[31mb\n```"
+            "```ansi\n\u{1b}[30mv0\n\u{1b}[31ma\n\u{1b}[31mb\n```"
         );
         assert_eq!(decorate("", &[], true, &cfg, &m), "```ansi\n\u{1b}[31m🗑️ pièce jointe supprimée\n```");
 
@@ -373,7 +389,8 @@ mod tests {
         assert_eq!(upd["content"], "-# salut\nsalut !");
 
         let kept = on_delete(&app, &json!({"id": "100", "channel_id": "10"})).unwrap().unwrap();
-        assert_eq!(kept["content"], "```ansi\n\u{1b}[31msalut (modifié)\n\u{1b}[31msalut !\n```");
+        assert_eq!(kept["content"], "```ansi\n\u{1b}[30msalut\n\u{1b}[31msalut !\n```");
+        assert!(kept["edited_timestamp"].is_null());
         assert_eq!(kept["author"]["username"], "bob");
 
         // Inconnu : la suppression passe normalement.
