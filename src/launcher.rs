@@ -60,6 +60,17 @@ pub fn latest_phoenix_dir(root: &Path, channel: ReleaseChannel) -> Result<PathBu
     best.map(|(_, p)| p).with_context(|| format!("no Discord Phoenix install found in {}", root.display()))
 }
 
+/// Release channels with Discord Phoenix installed on this PC.
+pub fn phoenix_channels() -> Vec<ReleaseChannel> {
+    ReleaseChannel::ALL
+        .into_iter()
+        .filter(|channel| {
+            let cfg = LauncherConfig { channel: *channel, ..Default::default() };
+            discord_root(&cfg).is_ok_and(|root| latest_phoenix_dir(&root, *channel).is_ok())
+        })
+        .collect()
+}
+
 fn is_phoenix_exe(exe: &Path, root: &Path) -> bool {
     exe.starts_with(root)
         && exe.parent().and_then(|p| p.file_name()).is_some_and(|n| n.to_string_lossy().starts_with("phoenix-"))

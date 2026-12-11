@@ -35,7 +35,7 @@ use tracing_subscriber::EnvFilter;
 
 use crate::ca::Ca;
 use crate::cdn_cache::AttachmentCache;
-use crate::config::{Config, Paths};
+use crate::config::{Config, Paths, ReleaseChannel};
 use crate::state::App;
 use crate::store::Store;
 
@@ -47,6 +47,9 @@ struct Cli {
     /// Detailed logs (HTTP routes and gateway events, never their content)
     #[arg(short, long, global = true)]
     verbose: bool,
+    /// Which Discord to work with (each one has its own cinder instance)
+    #[arg(long, global = true, value_enum, default_value_t = ReleaseChannel::Stable)]
+    channel: ReleaseChannel,
 }
 
 #[derive(Subcommand, Clone, Copy, PartialEq, Eq)]
@@ -104,7 +107,7 @@ fn main() {
     attach_parent_console();
     let cli = Cli::parse();
     let runs_app = matches!(cli.command, None | Some(Cmd::Launch | Cmd::Background | Cmd::Run));
-    let log_file = if runs_app { Paths::resolve().ok().map(|p| p.root.join("cinder.log")) } else { None };
+    let log_file = if runs_app { Paths::resolve(cli.channel).ok().map(|p| p.root.join("cinder.log")) } else { None };
     init_tracing(cli.verbose, log_file);
     // ring: no CMake/NASM needed to build (aws-lc-rs would need them).
     #[allow(deprecated)]
@@ -119,8 +122,8 @@ fn main() {
 }
 
 fn real_main(cli: Cli) -> Result<()> {
-    let paths = Paths::resolve()?;
-    let cfg = Config::load_or_create(&paths.config)?;
+    let paths = Paths::resolve(cli.channel)?;
+    let cfg = Config::load_or_create(&paths.config, cli.channel)?;
     match cli.command {
         None => interactive(paths, cfg, cli.verbose),
         Some(Cmd::Launch | Cmd::Run) => run_app(paths, cfg, cli.verbose, Start::OpenDiscord),
@@ -128,12 +131,12 @@ fn real_main(cli: Cli) -> Result<()> {
         Some(Cmd::Install) => {
             let ca = Ca::load_or_create(&paths)?;
             let exe = install::install(&paths, &cfg, &ca)?;
-            println!("cinder installed in {}", exe.display());
+            println!("cinder installed for {} in {}", cli.channel.label(), exe.display());
             Ok(())
         }
         Some(Cmd::Uninstall) => {
             let ca = Ca::load_or_create(&paths)?;
-            install::uninstall(&paths, &cfg, &ca)?;
+            install::uninstall_everything(&ca)?;
             println!("cinder uninstalled");
             Ok(())
         }
@@ -146,16 +149,51 @@ fn real_main(cli: Cli) -> Result<()> {
     }
 }
 
+fn labels(channels: &[ReleaseChannel]) -> String {
+    channels.iter().map(|c| c.label()).collect::<Vec<_>>().join(", ")
+}
+
+/// Installs cinder for these channels (one shared certificate).
+fn install_channels(channels: &[ReleaseChannel]) -> Result<PathBuf> {
+    let mut exe = install::installed_exe()?;
+    for channel in channels {
+        let paths = Paths::resolve(*channel)?;
+        let cfg = Config::load_or_create(&paths.config, *channel)?;
+        let ca = Ca::load_or_create(&paths)?;
+        exe = install::install(&paths, &cfg, &ca)?;
+    }
+    Ok(exe)
+}
+
+/// Starts the installed cinder: Discord opens for `primary`, the other
+/// channels get their tray instance (their watchdog attaches their Discord).
+fn start_installed(exe: &std::path::Path, channels: &[ReleaseChannel], primary: ReleaseChannel) -> Result<()> {
+    for channel in channels {
+        let args =
+            if *channel == primary { install::launch_args(*channel) } else { install::background_args(*channel) };
+        std::process::Command::new(exe).args(&args).spawn().with_context(|| format!("starting {}", exe.display()))?;
+    }
+    Ok(())
+}
+
 /// Double-click on cinder.exe: install on first run, update when a newer
 /// copy is started, then open Discord through cinder.
 fn interactive(paths: Paths, cfg: Config, verbose: bool) -> Result<()> {
     let installed = install::installed_exe()?;
     let current = std::env::current_exe()?;
     let is_installed_copy = current.canonicalize().ok() == installed.canonicalize().ok();
+    let installed_channels = install::installed_channels();
+    let available = launcher::phoenix_channels();
 
-    if !install::is_installed(&paths) {
-        let ok = ui::ask(
-            "Install cinder?\n\n\
+    if installed_channels.is_empty() {
+        if available.is_empty() {
+            anyhow::bail!(
+                "Discord Phoenix was not found on this PC.\n\nInstall Discord, switch it to Phoenix \
+                 (App Settings → Phoenix), then run cinder again."
+            );
+        }
+        let ok = ui::ask(&format!(
+            "Install cinder for {}?\n\n\
              cinder adds mods to Discord Phoenix: deleted and edited messages stay visible, \
              hidden typing indicator, device icons, mutual groups…\n\n\
              It will:\n\
@@ -163,41 +201,48 @@ fn interactive(paths: Paths, cfg: Config, verbose: bool) -> Result<()> {
              • start with Windows, in the tray near the clock,\n\
              • make your Discord shortcuts open Discord through cinder.\n\n\
              You can uninstall it at any time from its tray icon.",
-        );
+            labels(&available)
+        ));
         if !ok {
             return Ok(());
         }
-        let ca = Ca::load_or_create(&paths)?;
-        let exe = install::install(&paths, &cfg, &ca)?;
+        let exe = install_channels(&available)?;
         ui::info(
             "cinder is installed!\n\n\
              Discord will now open through cinder. Right-click the cinder icon near the clock \
              to turn mods on or off, or to learn how everything works.",
         );
-        start_detached(&exe, "launch")?;
+        start_installed(&exe, &available, available[0])?;
         return Ok(());
     }
 
     if !is_installed_copy {
         // A newer cinder.exe was started: replace the installed one.
-        if let Some(token) = read_control_token(&paths) {
-            proxy::send_control(cfg.proxy.port, &token, "exit");
-            std::thread::sleep(Duration::from_millis(1500));
+        for channel in &installed_channels {
+            let channel_paths = Paths::resolve(*channel)?;
+            let channel_cfg = Config::load_or_create(&channel_paths.config, *channel)?;
+            if let Some(token) = read_control_token(&channel_paths) {
+                proxy::send_control(channel_cfg.proxy.port, &token, "exit");
+            }
         }
+        std::thread::sleep(Duration::from_millis(1500));
         std::fs::copy(&current, &installed).with_context(|| format!("updating {}", installed.display()))?;
         info!("installed copy updated");
-        start_detached(&installed, "launch")?;
+        start_installed(&installed, &installed_channels, installed_channels[0])?;
         return Ok(());
+    }
+
+    // Discord PTB or Canary switched to Phoenix after the install.
+    let missing: Vec<ReleaseChannel> = available.into_iter().filter(|c| !installed_channels.contains(c)).collect();
+    if !missing.is_empty() && ui::ask(&format!("Also use cinder with {}?", labels(&missing))) {
+        let exe = install_channels(&missing)?;
+        for channel in &missing {
+            std::process::Command::new(&exe).args(install::background_args(*channel)).spawn()?;
+        }
     }
 
     run_app(paths, cfg, verbose, Start::OpenDiscord)
 }
-
-fn start_detached(exe: &std::path::Path, arg: &str) -> Result<()> {
-    std::process::Command::new(exe).arg(arg).spawn().with_context(|| format!("starting {}", exe.display()))?;
-    Ok(())
-}
-
 fn read_control_token(paths: &Paths) -> Option<String> {
     std::fs::read_to_string(paths.root.join("control.token")).ok().map(|t| t.trim().to_string())
 }

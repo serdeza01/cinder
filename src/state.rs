@@ -215,7 +215,8 @@ mod tests {
         let app = App::for_tests();
         app.update_cfg(|c| c.silent_typing.enabled = false);
         assert!(!app.cfg().silent_typing.enabled);
-        let saved = crate::config::Config::load_or_create(&app.paths.config).unwrap();
+        let saved =
+            crate::config::Config::load_or_create(&app.paths.config, crate::config::ReleaseChannel::Stable).unwrap();
         assert!(!saved.silent_typing.enabled);
     }
 }

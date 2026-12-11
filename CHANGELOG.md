@@ -10,6 +10,7 @@ All notable changes to cinder are listed here. The format follows [Keep a Change
 - Credits to Vencord, and how cinder was built (with Claude Code), in the README.
 - Mutual groups: groups beyond the first 10 are listed in a spoiler you click to show.
 - `!cinder groups` (in a DM) or `!cinder groups @someone` lists every group DM you share with that person.
+- Discord PTB and Canary support: each Discord running Phoenix gets its own cinder (port, settings, history, tray icon, shortcuts and startup entry). The certificate and the attachment cache are shared. The installer sets up every Discord it finds; `--channel ptb` selects one from the command line.
 
 ### Changed
 - Deleted messages are shown in red text again by default (`deleted_style = "ansi"`). The card with a red bar is still available with `deleted_style = "embed"`.

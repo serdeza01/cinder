@@ -31,6 +31,8 @@ Every mod can be turned on or off from the cinder icon near the clock.
 
 That's it. Discord now opens through cinder, from any shortcut, and cinder starts with Windows (in the tray, near the clock).
 
+cinder works with every Discord that runs Phoenix: **Discord**, **Discord PTB** and **Discord Canary**. Each one gets its own cinder (its own tray icon, settings and history), and the installer sets them all up at once. If you switch another Discord to Phoenix later, run `cinder.exe` again to add it.
+
 > **Windows SmartScreen** may warn you because cinder is not signed: click *More info* → *Run anyway*.
 > **Smart App Control**, when enabled, blocks unsigned apps entirely: cinder cannot run while it is on.
 
@@ -87,7 +89,6 @@ format = "mentions"         # "mentions", "links" or "text"
 max_listed = 10
 
 [launcher]
-channel = "stable"          # "ptb", "canary"
 restart_discord_on_quit = true
 ```
 

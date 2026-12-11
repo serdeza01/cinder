@@ -125,6 +125,18 @@ async fn control(mut sock: TcpStream, app: &Arc<App>, command: &str, token: Opti
                 std::process::exit(0);
             });
         }
+        "quit" => {
+            // Uninstall from another channel's instance: give Discord back
+            // without cinder, then exit.
+            info!("asked to quit by another cinder process (uninstall)");
+            let app = app.clone();
+            tokio::task::spawn_blocking(move || {
+                if let Err(e) = launcher::restart_without_cinder(&app) {
+                    warn!("restarting Discord: {e:#}");
+                }
+                std::process::exit(0);
+            });
+        }
         _ => {}
     }
     Ok(())
