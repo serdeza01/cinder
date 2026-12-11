@@ -98,6 +98,9 @@ pub struct Config {
     pub rpc: RpcConfig,
     pub dnd: DndConfig,
     pub music: MusicConfig,
+    pub new_server: NewServerConfig,
+    pub translate: TranslateConfig,
+    pub narrator: NarratorConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -475,6 +478,20 @@ pub struct ModsConfig {
     pub never_idle: bool,
     /// What you listen to on Last.fm or ListenBrainz ([music]).
     pub music_presence: bool,
+    /// Blocks Discord's analytics ("science") and crash reports (Sentry).
+    pub no_track: bool,
+    /// Hides Nitro offers and Quests promotions.
+    pub block_promotions: bool,
+    /// Images load in their original quality.
+    pub original_images: bool,
+    /// Animated avatars and icons always move.
+    pub always_animate: bool,
+    /// Settings applied to servers you join ([new_server]).
+    pub new_server_settings: bool,
+    /// A voice reads who joins or leaves your voice channel.
+    pub vc_narrator: bool,
+    /// Translate messages from the right-click menu ([translate]).
+    pub translate: bool,
 }
 
 impl Default for ModsConfig {
@@ -509,6 +526,13 @@ impl Default for ModsConfig {
             auto_dnd: false,
             never_idle: false,
             music_presence: false,
+            no_track: true,
+            block_promotions: true,
+            original_images: false,
+            always_animate: false,
+            new_server_settings: false,
+            vc_narrator: false,
+            translate: true,
         }
     }
 }
@@ -578,6 +602,49 @@ pub struct MusicConfig {
 impl Default for MusicConfig {
     fn default() -> Self {
         Self { service: "listenbrainz".into(), username: String::new(), lastfm_api_key: String::new() }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NewServerConfig {
+    pub mute: bool,
+    pub suppress_everyone: bool,
+    pub suppress_roles: bool,
+    /// Notifications for mentions only.
+    pub mentions_only: bool,
+}
+
+impl Default for NewServerConfig {
+    fn default() -> Self {
+        Self { mute: true, suppress_everyone: true, suppress_roles: true, mentions_only: true }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TranslateConfig {
+    /// Language code to translate to ("en", "fr", "es"…).
+    pub target: String,
+}
+
+impl Default for TranslateConfig {
+    fn default() -> Self {
+        Self { target: "en".into() }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NarratorConfig {
+    pub joins: bool,
+    pub leaves: bool,
+    pub moves: bool,
+}
+
+impl Default for NarratorConfig {
+    fn default() -> Self {
+        Self { joins: true, leaves: true, moves: true }
     }
 }
 

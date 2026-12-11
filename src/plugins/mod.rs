@@ -1,6 +1,7 @@
 //! Plugins act on gateway events and on some API responses, never on the
 //! Phoenix binary.
 
+pub mod actions;
 pub mod clean_links;
 pub mod commands;
 pub mod discord_app;
@@ -86,6 +87,7 @@ fn process(app: &Arc<App>, t: &str, raw: &[u8]) -> Result<Option<Vec<Vec<u8>>>> 
             mutual_groups::on_ready(app, raw)?;
             guilds::on_ready(app, raw)?;
             received::on_ready(app, raw)?;
+            actions::on_ready(app, raw)?;
             return outgoing::patch_ready(app, raw);
         }
         "MESSAGE_CREATE"
@@ -111,7 +113,8 @@ fn process(app: &Arc<App>, t: &str, raw: &[u8]) -> Result<Option<Vec<Vec<u8>>>> 
         | "SESSIONS_REPLACE"
         | "RELATIONSHIP_ADD"
         | "RELATIONSHIP_REMOVE"
-        | "VOICE_STATE_UPDATE" => {}
+        | "VOICE_STATE_UPDATE"
+        | "MESSAGE_ACK" => {}
         // Only read to log its shape.
         "DELETED_ENTITY_IDS" if app.verbose => {}
         _ => return Ok(None),
@@ -134,6 +137,7 @@ fn dispatch(app: &Arc<App>, t: &str, v: &mut Value) -> Result<Action> {
     match t {
         "MESSAGE_CREATE" => {
             guilds::on_event(app, t, d);
+            actions::on_event(app, t, d);
             if received::should_drop(app, d) {
                 return Ok(Action::Replace(Vec::new()));
             }
@@ -208,11 +212,13 @@ fn dispatch(app: &Arc<App>, t: &str, v: &mut Value) -> Result<Action> {
         | "GUILD_EMOJIS_UPDATE"
         | "GUILD_STICKERS_UPDATE"
         | "THREAD_CREATE" => {
+            actions::on_event(app, t, d);
             received::on_event(app, t, d);
             guilds::on_event(app, t, d);
             Ok(Action::Pass)
         }
-        "RELATIONSHIP_ADD" | "RELATIONSHIP_REMOVE" | "VOICE_STATE_UPDATE" => {
+        "RELATIONSHIP_ADD" | "RELATIONSHIP_REMOVE" | "VOICE_STATE_UPDATE" | "MESSAGE_ACK" => {
+            actions::on_event(app, t, d);
             received::on_event(app, t, d);
             Ok(Action::Pass)
         }

@@ -62,6 +62,10 @@ pub enum Route {
     Interaction,
     /// Picture of cinder's app, served locally.
     AppIcon,
+    /// Discord's analytics (NoTrack).
+    Telemetry,
+    /// Nitro offers and Quests.
+    Promotions,
     Attachment(AttachmentKey),
     Other,
 }
@@ -116,6 +120,8 @@ impl Route {
                 ("GET", ["users", "@me", "application-command-index"]) => Route::CommandIndex,
                 ("GET", ["applications", "public"]) => Route::PublicApplications,
                 ("POST", ["interactions"]) => Route::Interaction,
+                ("POST", ["science"] | ["track"] | ["metrics"] | ["metrics", "v2"]) => Route::Telemetry,
+                ("GET", ["outbound-promotions", ..] | ["quests", "@me"]) => Route::Promotions,
                 _ => Route::Other,
             };
         }
@@ -142,6 +148,7 @@ impl Route {
             }
             Route::Profile { .. } => cfg.mutual_groups.enabled || received::changes_profiles(app),
             Route::CommandIndex | Route::PublicApplications => true,
+            Route::Promotions => cfg.mods.block_promotions,
             _ => false,
         }
     }
@@ -209,6 +216,12 @@ pub async fn handle(req: Request<Incoming>, host: String, app: Arc<App>) -> Resu
             .body(full(png))?);
     }
 
+    if let Route::Telemetry = route {
+        if app.cfg().mods.no_track {
+            return Ok(Response::builder().status(StatusCode::NO_CONTENT).body(empty())?);
+        }
+    }
+
     let dump = dev_dump::wanted(&path);
     let rewrite = route.rewrites_json(&app) || dump.is_some();
     let body_bytes = body.collect().await?.to_bytes();
@@ -247,6 +260,7 @@ pub async fn handle(req: Request<Incoming>, host: String, app: Arc<App>) -> Resu
         Route::Attachment(_) => cdn_cache::strip_marker(query.as_deref()),
         _ => (query.clone(), false),
     };
+    let upstream_query = cdn_query(&app, &host, &path, upstream_query);
     let url = match &upstream_query {
         Some(q) => format!("https://{host}{path}?{q}"),
         None => format!("https://{host}{path}"),
@@ -306,6 +320,11 @@ pub async fn handle(req: Request<Incoming>, host: String, app: Arc<App>) -> Resu
             let bytes = patched.map(Bytes::from).unwrap_or(bytes);
             let patched = received::patch_message_list(&app, &bytes);
             bytes_response(status, &headers, patched.map(Bytes::from).unwrap_or(bytes))
+        }
+        Route::Promotions if rewrite && status.is_success() && !is_encoded(upstream.headers()) => {
+            let headers = upstream.headers().clone();
+            let bytes = upstream.bytes().await?;
+            bytes_response(status, &headers, empty_promotions(&bytes).map(Bytes::from).unwrap_or(bytes))
         }
         Route::CommandIndex if status.is_success() && !is_encoded(upstream.headers()) => {
             let headers = upstream.headers().clone();
@@ -424,6 +443,68 @@ fn run_command(app: &Arc<App>, channel_id: u64, headers: &HeaderMap, body: &Byte
             .header(header::CONTENT_LENGTH, bytes.len())
             .body(full(bytes))?,
     ))
+}
+
+/// Images in original quality (no resizing) and animated pictures that
+/// always move, by changing the CDN query.
+fn cdn_query(app: &App, host: &str, path: &str, query: Option<String>) -> Option<String> {
+    let cfg = app.cfg();
+    let q = query?;
+    let mut pairs: Vec<(String, String)> = q
+        .split('&')
+        .filter(|kv| !kv.is_empty())
+        .map(|kv| match kv.split_once('=') {
+            Some((k, v)) => (k.to_string(), v.to_string()),
+            None => (kv.to_string(), String::new()),
+        })
+        .collect();
+    let before = pairs.len();
+    let mut changed = false;
+    if cfg.mods.original_images && host == "media.discordapp.net" && path.starts_with("/attachments/") {
+        pairs.retain(|(k, _)| k != "width" && k != "height");
+        changed = pairs.len() != before;
+    }
+    let animated_hash = path.rsplit('/').next().is_some_and(|file| file.starts_with("a_"));
+    if cfg.mods.always_animate && animated_hash {
+        for (k, v) in &mut pairs {
+            if k == "animated" && v == "false" {
+                *v = "true".into();
+                changed = true;
+            }
+        }
+    }
+    if !changed {
+        return Some(q);
+    }
+    Some(
+        pairs
+            .iter()
+            .map(|(k, v)| if v.is_empty() { k.clone() } else { format!("{k}={v}") })
+            .collect::<Vec<_>>()
+            .join("&"),
+    )
+}
+
+/// Nitro offers and Quests: the lists come back empty.
+fn empty_promotions(body: &[u8]) -> Option<Vec<u8>> {
+    let mut v: serde_json::Value = serde_json::from_slice(body).ok()?;
+    match &mut v {
+        serde_json::Value::Array(list) if !list.is_empty() => list.clear(),
+        serde_json::Value::Object(obj) => {
+            let mut changed = false;
+            for key in ["quests", "excluded_quests"] {
+                if let Some(serde_json::Value::Array(list)) = obj.get_mut(key) {
+                    changed |= !list.is_empty();
+                    list.clear();
+                }
+            }
+            if !changed {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+    serde_json::to_vec(&v).ok()
 }
 
 /// Leaving a server or a group, or removing a friend, yourself: its event is

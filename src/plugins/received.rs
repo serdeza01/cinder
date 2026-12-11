@@ -89,6 +89,13 @@ pub fn on_ready(app: &App, raw: &[u8]) -> Result<()> {
     Ok(())
 }
 
+impl State {
+    /// The voice channel someone is in, if cinder knows it.
+    pub fn voice_channel(&self, user: u64) -> Option<u64> {
+        self.voice.get(&user).copied()
+    }
+}
+
 fn load_voice_states(r: &mut State, list: &Value) {
     for vs in list.as_array().into_iter().flatten() {
         if let (Some(user), Some(channel)) = (snowflake(&vs["user_id"]), snowflake(&vs["channel_id"])) {

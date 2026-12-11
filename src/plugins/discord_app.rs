@@ -20,6 +20,7 @@ use bytes::Bytes;
 use serde_json::{json, Value};
 use tracing::{info, warn};
 
+use crate::plugins::actions;
 use crate::plugins::commands::{self, next_snowflake, now_rfc3339};
 use crate::settings::{self, Category, Mod};
 use crate::state::App;
@@ -49,8 +50,12 @@ const DANGER: u64 = 4;
 
 /// Right-click a message → Apps.
 pub const FORGET_MESSAGE: &str = "Forget its history";
+pub const TRANSLATE: &str = "Translate";
+pub const VIEW_RAW: &str = "View raw";
+pub const SHOW_PREVIEWS: &str = "Show link previews";
 /// Right-click a user → Apps.
 pub const SET_NICKNAME: &str = "Set my nickname for them";
+pub const PERMISSIONS: &str = "Server permissions";
 
 /// The app as listed with the commands.
 fn application() -> Value {
@@ -105,6 +110,10 @@ fn commands() -> &'static [Value] {
                         }]),
                     ),
                     sub("settings", "Open every option of cinder in your browser", json!([])),
+                    sub("readall", "Mark every server channel as read", json!([])),
+                    sub("snipe", "Show the last deleted message of this chat", json!([])),
+                    sub("server", "Facts about this server", json!([])),
+                    sub("top", "Jump to the first message of this channel", json!([])),
                     sub("tags", "List your tags (type ;;name in a message to insert one)", json!([])),
                     sub("invite", "Create a friend invite link (only you see it)", json!([])),
                     sub("spotify", "Share the Spotify track you are listening to in this chat", json!([])),
@@ -123,7 +132,11 @@ fn commands() -> &'static [Value] {
                 ]),
             ),
             (MESSAGE_COMMAND, FORGET_MESSAGE, "", json!([])),
+            (MESSAGE_COMMAND, TRANSLATE, "", json!([])),
+            (MESSAGE_COMMAND, VIEW_RAW, "", json!([])),
+            (MESSAGE_COMMAND, SHOW_PREVIEWS, "", json!([])),
             (USER_COMMAND, SET_NICKNAME, "", json!([])),
+            (USER_COMMAND, PERMISSIONS, "", json!([])),
         ];
         defs.into_iter()
             .enumerate()
@@ -368,6 +381,7 @@ fn home(app: &App, note: Option<&str>) -> View {
         .collect();
     let mut actions = vec![
         button(SECONDARY, "All options", "⚙️", "cinder:settings"),
+        button(SECONDARY, "Read all", "✅", "cinder:readall"),
         button(DANGER, "Forget this chat's history", "🧹", "cinder:clear-here"),
         button(SECONDARY, "Help", "❓", "cinder:help"),
     ];
@@ -425,6 +439,14 @@ fn category_view(app: &App, category: Category, note: Option<&str>) -> View {
         button(PRIMARY, "All options", "⚙️", "cinder:settings"),
     ]));
     View { content: content.trim_end().to_string(), components }
+}
+
+async fn read_all_text(app: &App) -> String {
+    match actions::read_all(app).await {
+        Ok(0) => "✅ Everything was already read.".to_string(),
+        Ok(n) => format!("✅ **{n}** channel(s) marked as read."),
+        Err(e) => format!("Could not mark everything as read: {e:#}"),
+    }
 }
 
 fn tags_text(app: &App) -> String {
@@ -503,6 +525,18 @@ async fn respond(app: &Arc<App>, payload: &Value) -> Reply {
                     }
                     "help" => Reply::Message(help_view()),
                     "tags" => Reply::Message(View::text(tags_text(app))),
+                    "readall" => Reply::Message(View::text(read_all_text(app).await)),
+                    "snipe" => Reply::Message(View::text(actions::snipe(app, channel_id.unwrap_or_default()))),
+                    "server" => Reply::Message(View::text(match snowflake(&payload["guild_id"]) {
+                        Some(guild) => actions::server_info(app, guild),
+                        None => "This is not a server.".to_string(),
+                    })),
+                    "top" => Reply::Message(View::text(
+                        match actions::first_message(app, snowflake(&payload["guild_id"]), channel_id.unwrap_or_default()).await {
+                            Ok(text) => text,
+                            Err(e) => format!("Could not find the first message: {e:#}"),
+                        },
+                    )),
                     "invite" => Reply::Message(View::text(match crate::discord_api::call(app, http::Method::POST, "/users/@me/invites", Some(&json!({}))).await {
                         Ok(invite) => match invite["code"].as_str() {
                             Some(code) => format!("🤝 Your friend invite: https://discord.gg/{code}\n-# Anyone with this link can add you as a friend. It expires in a week."),
@@ -542,12 +576,48 @@ async fn respond(app: &Arc<App>, payload: &Value) -> Reply {
                         Ok(false) => "This message has no deleted or edited history kept by cinder.",
                         Err(_) => "Could not forget this message.",
                     })),
+                    TRANSLATE => {
+                        let message = &data["resolved"]["messages"][target.to_string()];
+                        let cfg = app.cfg();
+                        let text = message["content"].as_str().unwrap_or_default();
+                        Reply::Message(View::text(if !cfg.mods.translate {
+                            "Translate is off: turn it on in /cinder menu (Extras).".to_string()
+                        } else {
+                            actions::translate(text, &cfg.translate.target)
+                                .await
+                                .unwrap_or_else(|e| format!("Could not translate: {e:#}"))
+                        }))
+                    }
+                    VIEW_RAW => {
+                        Reply::Message(View::text(actions::raw(&data["resolved"]["messages"][target.to_string()])))
+                    }
+                    SHOW_PREVIEWS => {
+                        let message = data["resolved"]["messages"][target.to_string()].clone();
+                        let channel = channel_id.unwrap_or_default();
+                        Reply::Message(View::text(
+                            actions::unsuppress(app, channel, &message)
+                                .await
+                                .unwrap_or_else(|e| format!("Could not show the previews: {e:#}")),
+                        ))
+                    }
                     other => Reply::Message(View::text(format!("Unknown action: {other}"))),
                 }
             }
             USER_COMMAND => {
                 let target = snowflake(&data["target_id"]).unwrap_or_default();
                 match data["name"].as_str().unwrap_or_default() {
+                    PERMISSIONS => {
+                        let guild = snowflake(&payload["guild_id"]);
+                        let member = &data["resolved"]["members"][target.to_string()];
+                        let roles: Vec<u64> = match member["roles"].as_array() {
+                            Some(list) => list.iter().filter_map(snowflake).collect(),
+                            None if Some(target) == app.self_id() => {
+                                guild.map(|g| actions::my_roles(app, g)).unwrap_or_default()
+                            }
+                            None => Vec::new(),
+                        };
+                        Reply::Message(View::text(actions::permissions(app, guild, target, &roles)))
+                    }
                     SET_NICKNAME => {
                         let user = &data["resolved"]["users"][target.to_string()];
                         let name = user["global_name"].as_str().or_else(|| user["username"].as_str()).unwrap_or("them");
@@ -658,6 +728,15 @@ fn component(app: &Arc<App>, payload: &Value, channel_id: Option<u64>) -> Reply 
             ))
         }
         ("help", _) => Reply::Update(help_view()),
+        ("readall", _) => {
+            // The ack can take a moment: the panel says it started.
+            let app2 = app.clone();
+            tokio::spawn(async move {
+                let text = read_all_text(&app2).await;
+                app2.notify("cinder", &text.replace("**", ""));
+            });
+            Reply::Update(home(app, Some("✅ Marking every server channel as read…")))
+        }
         _ => Reply::Update(home(app, None)),
     }
 }

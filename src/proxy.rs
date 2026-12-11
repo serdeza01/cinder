@@ -82,6 +82,12 @@ async fn handle_client(mut sock: TcpStream, app: Arc<App>) -> Result<()> {
 
     if method.eq_ignore_ascii_case("CONNECT") {
         let (host, port) = split_host_port(&target, 443)?;
+        // NoTrack: Phoenix's crash reports (Sentry) never leave the computer.
+        let lower = host.to_ascii_lowercase();
+        if app.cfg().mods.no_track && (lower == "sentry.io" || lower.ends_with(".sentry.io")) {
+            sock.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n").await?;
+            return Ok(());
+        }
         sock.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await?;
         if port == 443 && App::should_intercept(&host) {
             intercept(Prefixed::new(rest, sock), host.to_ascii_lowercase(), app).await

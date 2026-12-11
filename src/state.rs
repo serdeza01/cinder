@@ -51,6 +51,8 @@ pub struct Session {
     pub received: crate::plugins::received::State,
     /// Your presence as Phoenix sends it, and what the status mods add.
     pub status: crate::plugins::status::State,
+    /// Unread channels, roles, your voice channel (action mods).
+    pub actions: crate::plugins::actions::State,
 }
 
 /// Event to send to Phoenix on the gateway (type, data).
