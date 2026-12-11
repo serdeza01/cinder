@@ -155,6 +155,7 @@ const OPTIONS = {
       ["platform_indicators.style", "Where", "select", [["name", "After the name"], ["status", "In the custom status"], ["both", "Both"]]],
     ],
   },
+  "links": { desc: "Tracking parameters (utm_*, fbclid, YouTube and Spotify si=...) are removed from the links you send or edit. Nothing else changes.", opts: [] },
   "groups": {
     desc: "Profiles list the group DMs you share with someone. Click a group to open it.",
     opts: [
@@ -241,7 +242,7 @@ function render() {
 // A mod's main switch is one or more settings.
 const MOD_PATHS = {
   "logger": ["message_logger.enabled"], "attachments": ["attachments.cache"], "silent-typing": ["silent_typing.enabled"],
-  "typing": ["typing_indicator.dms", "typing_indicator.groups"], "devices": ["platform_indicators.enabled"], "groups": ["mutual_groups.enabled"],
+  "typing": ["typing_indicator.dms", "typing_indicator.groups"], "devices": ["platform_indicators.enabled"], "groups": ["mutual_groups.enabled"], "links": ["clean_links.enabled"],
 };
 
 async function put(settings) {

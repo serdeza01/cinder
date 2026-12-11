@@ -85,6 +85,7 @@ pub struct Config {
     pub typing_indicator: TypingIndicatorConfig,
     pub platform_indicators: PlatformIndicatorsConfig,
     pub mutual_groups: MutualGroupsConfig,
+    pub clean_links: CleanLinksConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -363,6 +364,19 @@ pub struct MutualGroupsConfig {
 impl Default for MutualGroupsConfig {
     fn default() -> Self {
         Self { enabled: true, format: MutualGroupsFormat::Mentions, max_listed: 10 }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CleanLinksConfig {
+    /// Remove tracking parameters (utm_*, fbclid, si…) from the links you send.
+    pub enabled: bool,
+}
+
+impl Default for CleanLinksConfig {
+    fn default() -> Self {
+        Self { enabled: true }
     }
 }
 
