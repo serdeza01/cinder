@@ -58,7 +58,7 @@ pub fn from_phoenix(app: &App, text: &str) -> Option<String> {
         return None;
     }
     let mut v: Value = serde_json::from_str(text).ok()?;
-    if v["op"] != 3 {
+    if v["op"] != 3 || !v["d"].is_object() {
         return None;
     }
     {

@@ -86,7 +86,7 @@ async fn branding(video: &str) -> Option<Branding> {
 fn apply_branding(msg: &mut Value) -> (bool, Vec<String>) {
     let mut changed = false;
     let mut unknown = Vec::new();
-    for embed in msg["embeds"].as_array_mut().into_iter().flatten() {
+    for embed in msg.get_mut("embeds").and_then(Value::as_array_mut).into_iter().flatten() {
         let Some(url) = embed["url"].as_str() else { continue };
         let Some(video) = YOUTUBE_ID.captures(url).map(|c| c[1].to_string()) else { continue };
         let known = BRANDING.lock().unwrap().get(&video).cloned();
@@ -144,6 +144,12 @@ struct Usrbg {
 }
 
 static USRBG: LazyLock<Mutex<Usrbg>> = LazyLock::new(|| Mutex::new(Usrbg { fetched: None, banners: HashMap::new() }));
+
+/// After a crash (safe mode): a lock the crashed code held works again.
+pub fn clear_poison() {
+    BRANDING.clear_poison();
+    USRBG.clear_poison();
+}
 
 async fn usrbg_banner(user: u64) -> Option<String> {
     let stale = USRBG.lock().unwrap().fetched.is_none_or(|t| t.elapsed() > USRBG_REFRESH);

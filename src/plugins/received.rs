@@ -301,7 +301,7 @@ pub fn adjust_message(app: &App, msg: &mut Value) -> bool {
                 }
             }
         }
-        for a in msg["attachments"].as_array_mut().into_iter().flatten() {
+        for a in msg.get_mut("attachments").and_then(Value::as_array_mut).into_iter().flatten() {
             if let Some(name) = a["filename"].as_str().and_then(|n| n.strip_prefix("SPOILER_")).map(str::to_string) {
                 a["filename"] = json!(name);
                 changed = true;
@@ -398,6 +398,12 @@ static MENTION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<@!?(\d{15,21})>
 /// Recently fetched messages and users, so that a link posted twice is not loaded twice.
 static FETCHED: LazyLock<Mutex<HashMap<String, Value>>> = LazyLock::new(Default::default);
 
+/// After a crash (safe mode): a lock the crashed code held works again.
+pub fn clear_poison() {
+    WORDS.clear_poison();
+    FETCHED.clear_poison();
+}
+
 async fn fetch_cached(app: &App, path: String) -> Option<Value> {
     if let Some(v) = FETCHED.lock().unwrap().get(&path).cloned() {
         return Some(v);
@@ -473,7 +479,7 @@ async fn enrich(app: &Arc<App>, mut msg: Value) -> Result<()> {
             let (Ok(link_channel), Ok(link_id)) = (c[1].parse::<u64>(), c[2].parse::<u64>()) else { continue };
             if let Some(linked) = fetch_message(app, link_channel, link_id).await {
                 let embed = link_embed(app, &linked, &c[0]);
-                if let Some(list) = msg["embeds"].as_array_mut() {
+                if let Some(list) = msg.get_mut("embeds").and_then(Value::as_array_mut) {
                     list.push(embed);
                 } else {
                     msg["embeds"] = json!([embed]);
@@ -503,7 +509,7 @@ async fn enrich(app: &Arc<App>, mut msg: Value) -> Result<()> {
             .collect();
         for id in missing {
             if let Some(user) = fetch_cached(app, format!("/users/{id}")).await.filter(|u| u.is_object()) {
-                if let Some(list) = msg["mentions"].as_array_mut() {
+                if let Some(list) = msg.get_mut("mentions").and_then(Value::as_array_mut) {
                     list.push(user);
                 } else {
                     msg["mentions"] = json!([user]);
@@ -559,7 +565,7 @@ pub fn patch_profile(app: &App, user_id: u64, body: &[u8]) -> Option<Vec<u8>> {
     }
     if cfg.mods.no_profile_themes && !me {
         for key in ["user_profile", "guild_member_profile"] {
-            if let Some(obj) = v[key].as_object_mut() {
+            if let Some(obj) = v.get_mut(key).and_then(Value::as_object_mut) {
                 for field in ["theme_colors", "profile_effect", "popout_animation_particle_type", "emoji"] {
                     if obj.get(field).is_some_and(|x| !x.is_null()) {
                         obj.insert(field.into(), Value::Null);

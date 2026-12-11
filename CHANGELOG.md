@@ -4,6 +4,17 @@ All notable changes to cinder are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+### Added
+- **Safe mode**: when mods crash several times, or when Discord fails to load several times in a row, cinder pauses every mod and relays Discord's traffic unchanged. It can also be turned on by hand (**Pause all mods**, in the tray menu and on the settings page), and ends when the mods are turned back on or when cinder is updated.
+- A crashing mod no longer breaks the event or request it was working on: the original is used instead.
+- **Problems** section on the settings page: the recent log, and a report to copy into a GitHub issue (versions, mods on, recent log; never messages or tokens).
+- **Go back to the previous version** from the settings page, after an update (Windows). Automatic updates are then turned off.
+- Robustness tests: Discord events and API answers, with fields missing or of another type, go through every mod at once.
+
+### Fixed
+- Mods could crash on unexpected data from Discord (a field of another type than usual), found by the new tests: Fake Nitro's picker, Experiments, Show hidden channels, the status mods, Reveal spoilers and the mods that change sent messages.
+- With Anonymous file names on, a sent message without files could get an empty `attachments` field.
+
 ## [0.5.0] - 2026-12-11
 
 41 new mods (48 in all), and buttons in Discord.

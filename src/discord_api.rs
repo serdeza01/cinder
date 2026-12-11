@@ -25,6 +25,11 @@ pub struct Auth {
 }
 
 impl Auth {
+    /// After a crash (safe mode): the lock works again.
+    pub fn clear_poison(&self) {
+        self.inner.clear_poison();
+    }
+
     /// Keeps the headers of an authenticated request Phoenix made to `host`.
     pub fn remember(&self, host: &str, headers: &HeaderMap) {
         if !headers.contains_key(header::AUTHORIZATION) {

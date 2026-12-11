@@ -161,6 +161,39 @@ async fn route(req: Request<Incoming>, app: &Arc<App>) -> Result<Response<Body>>
             });
             json_response(&state(app)?)
         }
+        (Method::POST, "api/safe-mode") => {
+            #[derive(Deserialize)]
+            struct Pause {
+                on: bool,
+            }
+            let body = read_body(req).await?;
+            let Ok(Pause { on }) = serde_json::from_slice(&body) else {
+                return Ok(text(StatusCode::BAD_REQUEST, "invalid body"));
+            };
+            if on {
+                app.safe.enter(app, "You paused the mods.", true);
+            } else {
+                app.safe.leave();
+            }
+            json_response(&state(app)?)
+        }
+        (Method::GET, "api/log") => json_response(&json!({ "lines": crate::journal::recent() })),
+        (Method::GET, "api/report") => json_response(&json!({ "text": report(app) })),
+        (Method::POST, "api/update/rollback") => {
+            let app2 = app.clone();
+            tokio::spawn(async move {
+                if let Err(e) = update::go_back(&app2).await {
+                    warn!("going back to the earlier version: {e:#}");
+                    app2.notify("cinder could not go back", &format!("{e:#}"));
+                }
+            });
+            json_response(&state(app)?)
+        }
+        (Method::POST, "api/open-folder") => {
+            let opener = if cfg!(windows) { "explorer" } else { "open" };
+            let _ = std::process::Command::new(opener).arg(&app.paths.root).spawn();
+            json_response(&json!({ "ok": true }))
+        }
         (Method::GET, "launch" | "exit" | "quit") => {
             control(app, &path);
             Ok(text(StatusCode::OK, "ok"))
@@ -229,10 +262,43 @@ fn state(app: &App) -> Result<Value> {
         "autostart": install::autostart_enabled(cfg.launcher.channel),
         "stats": { "deleted": deleted, "edited": edited },
         "update": app.updates.status(),
+        "safe_mode": app.safe.status(),
         "mods": mods,
         "categories": categories,
         "settings": *cfg,
     }))
+}
+
+/// What a bug report needs: versions, safe mode, which mods are on, and the
+/// recent log lines (which never contain messages or tokens).
+fn report(app: &App) -> String {
+    let cfg = app.cfg();
+    let phoenix = launcher::locate(&cfg.launcher)
+        .ok()
+        .and_then(|install| install.exe.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()))
+        .unwrap_or_else(|| "not found".into());
+    let safe = match app.safe.status() {
+        Some(r) => format!("on since {} ({})", r.since, r.reason),
+        None => "off".into(),
+    };
+    let on: Vec<&str> = Mod::all().filter(|m| m.is_on(&cfg)).map(|m| m.id()).collect();
+    let mut text = format!(
+        "cinder {} on {} ({})\nDiscord {} ({phoenix})\nSafe mode: {safe}\nMod crashes since start: {}\nMods on ({} of {}): {}\n\nRecent log:\n",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        cfg.launcher.channel.label(),
+        app.safe.crashes_seen(),
+        on.len(),
+        Mod::all().count(),
+        on.join(", "),
+    );
+    let lines = crate::journal::recent();
+    for line in &lines[lines.len().saturating_sub(200)..] {
+        text.push_str(line);
+        text.push('\n');
+    }
+    text
 }
 
 /// Commands sent by another cinder process.
@@ -331,6 +397,19 @@ mod tests {
         assert!(!authorized(&h, &app));
         h.insert(TOKEN_HEADER, app.control_token.parse().unwrap());
         assert!(authorized(&h, &app));
+    }
+
+    #[test]
+    fn report_has_versions_but_no_personal_settings() {
+        let app = App::for_tests();
+        app.update_cfg(|c| c.tags.tags = vec!["secret: do not leak".into()]);
+        let r = report(&app);
+        assert!(r.contains(env!("CARGO_PKG_VERSION")));
+        assert!(r.contains("Safe mode: off"));
+        assert!(!r.contains("do not leak"));
+        app.safe.enter(&app, "Testing.", true);
+        assert!(report(&app).contains("Safe mode: on"));
+        assert!(state(&app).unwrap()["safe_mode"]["manual"].as_bool().unwrap());
     }
 
     #[test]

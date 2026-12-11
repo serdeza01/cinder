@@ -13,6 +13,8 @@ pub mod outgoing;
 pub mod presence;
 pub mod received;
 pub mod risky;
+#[cfg(test)]
+mod robustness;
 pub mod silent_typing;
 pub mod status;
 pub mod typing;
@@ -64,10 +66,13 @@ pub fn on_gateway_payload(app: &Arc<App>, raw: Vec<u8>) -> Outcome {
     let t = head.t.as_deref().map(str::to_string);
     let session_ready = head.op == 0 && matches!(t.as_deref(), Some("READY" | "RESUMED"));
     let payloads = match (head.op, t.as_deref()) {
-        (0, Some(t)) => match process(app, t, &raw) {
-            Ok(Some(out)) => out,
-            Ok(None) => vec![raw],
-            Err(e) => {
+        // Safe mode: nothing is read or changed.
+        _ if app.safe.is_active() => vec![raw],
+        // A crashing mod leaves the event as Discord sent it.
+        (0, Some(t)) => match crate::safe_mode::guard(app, t, || process(app, t, &raw)) {
+            Some(Ok(Some(out))) => out,
+            Some(Ok(None)) | None => vec![raw],
+            Some(Err(e)) => {
                 warn!("gateway plugin ({t}): {e:#}");
                 vec![raw]
             }
@@ -236,7 +241,20 @@ fn dispatch(app: &Arc<App>, t: &str, v: &mut Value) -> Result<Action> {
 /// A payload Phoenix sends to the gateway, changed by the mods that need it
 /// (identify for hidden channels, presence updates for the status mods).
 pub fn from_phoenix(app: &App, text: &str) -> Option<String> {
-    risky::identify(app, text).or_else(|| status::from_phoenix(app, text))
+    if app.safe.is_active() {
+        return None;
+    }
+    crate::safe_mode::guard(app, "a payload from Discord Phoenix", || {
+        risky::identify(app, text).or_else(|| status::from_phoenix(app, text))
+    })
+    .flatten()
+}
+
+/// After a crash (safe mode): locks the crashed code held work again.
+pub fn clear_poison() {
+    external::clear_poison();
+    outgoing::clear_poison();
+    received::clear_poison();
 }
 
 /// READY changed by the mods that need it (Fake Nitro's picker, experiments,
