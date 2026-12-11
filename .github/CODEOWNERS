@@ -1,0 +1,10 @@
+# Every change needs the approval of a maintainer.
+# https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
+*                    @serdeza01
+
+# Code that handles certificates, network traffic and installation needs extra care.
+/src/ca.rs           @serdeza01
+/src/proxy.rs        @serdeza01
+/src/gateway.rs      @serdeza01
+/src/install/        @serdeza01
+/.github/            @serdeza01
