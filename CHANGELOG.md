@@ -4,6 +4,10 @@ All notable changes to cinder are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-11
+
+Safe mode, per-server settings, message filters, and the history on the settings page.
+
 ### Added
 - **Safe mode**: when mods crash several times, or when Discord fails to load several times in a row, cinder pauses every mod and relays Discord's traffic unchanged. It can also be turned on by hand (**Pause all mods**, in the tray menu and on the settings page), and ends when the mods are turned back on or when cinder is updated.
 - A crashing mod no longer breaks the event or request it was working on: the original is used instead.
@@ -126,7 +130,8 @@ cinder is now open source, with a settings page, three new mods and Discord PTB,
 - Mutual group DMs in profiles.
 - Forgetting the history with a 🗑️ reaction or `!cinder clear`.
 
-[Unreleased]: https://github.com/serdeza01/cinder/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/serdeza01/cinder/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/serdeza01/cinder/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/serdeza01/cinder/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/serdeza01/cinder/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/serdeza01/cinder/compare/v0.2.0...v0.3.0
