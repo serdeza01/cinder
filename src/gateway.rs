@@ -145,8 +145,8 @@ impl Pipeline {
 
     fn encode(&mut self, payload: Vec<u8>) -> Result<Message> {
         Ok(match self.compression {
-            Compression::None => Message::Text(String::from_utf8(payload)?),
-            _ => Message::Binary(self.deflate.push(&payload)?),
+            Compression::None => Message::Text(String::from_utf8(payload)?.into()),
+            _ => Message::Binary(self.deflate.push(&payload)?.into()),
         })
     }
 
@@ -165,7 +165,7 @@ impl Pipeline {
         }
         let data: &[u8] = match &msg {
             Message::Text(t) => t.as_bytes(),
-            Message::Binary(b) => b,
+            Message::Binary(b) => b.as_ref(),
             _ => return Ok(vec![msg]),
         };
         let payload = match self.inflate.push(data) {
@@ -226,7 +226,10 @@ where
                     match msg? {
                         // Phoenix's presence updates go through the status mods.
                         Message::Text(text) => {
-                            let out = crate::plugins::from_phoenix(app, &text).unwrap_or(text);
+                            let out = match crate::plugins::from_phoenix(app, &text) {
+                                Some(rewritten) => rewritten.into(),
+                                None => text,
+                            };
                             upstream_tx.send(Message::Text(out)).await?;
                         }
                         msg @ Message::Binary(_) => upstream_tx.send(msg).await?,
@@ -238,7 +241,7 @@ where
                     }
                 }
                 Some(payload) = upstream_inject_rx.recv() => {
-                    upstream_tx.send(Message::Text(payload.to_string())).await?;
+                    upstream_tx.send(Message::Text(payload.to_string().into())).await?;
                 }
             }
         }
