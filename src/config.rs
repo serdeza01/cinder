@@ -760,3 +760,48 @@ impl Config {
         Ok(toml::to_string_pretty(self)?)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_config_reads_back_the_same() {
+        let mut cfg = Config::for_channel(ReleaseChannel::Ptb);
+        cfg.tags.tags = vec!["hi: hello \"there\"\\nsecond line".into()];
+        cfg.text_replace.rules = vec!["/b(r)uh/ => $1".into(), "a => b".into()];
+        cfg.local_names.names = vec!["123: Ami 😀".into()];
+        cfg.fake_nitro.emoji_size = 64;
+        let text = format!("{HEADER}{}", cfg.to_toml().unwrap());
+        let back: Config = toml::from_str(&text).unwrap();
+        assert_eq!(back.to_toml().unwrap(), cfg.to_toml().unwrap());
+        assert_eq!(back.proxy.port, ReleaseChannel::Ptb.default_port());
+        assert_eq!(back.local_names.names, cfg.local_names.names);
+    }
+
+    #[test]
+    fn older_and_partial_configs_still_load() {
+        // Written by hand the way cinder 0.5 wrote its file, with a missing
+        // section and an unknown one: defaults fill the gaps.
+        let text = "\
+# cinder configuration.
+[proxy]
+port = 47815
+
+[mods]
+no_track = true
+
+[tags]
+tags = [
+    \"brb: be right back\",
+]
+
+[some_future_section]
+x = 1
+";
+        let cfg: Config = toml::from_str(text).unwrap();
+        assert_eq!(cfg.proxy.port, 47815);
+        assert_eq!(cfg.tags.tags, vec!["brb: be right back".to_string()]);
+        assert_eq!(cfg.timestamps.style, "auto");
+    }
+}
