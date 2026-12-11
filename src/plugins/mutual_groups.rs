@@ -14,6 +14,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use tracing::{debug, info, warn};
 
+use crate::plugins::typing;
 use crate::state::{App, GroupDm, Session};
 use crate::util::snowflake;
 
@@ -109,7 +110,7 @@ pub fn on_ready(app: &App, raw: &[u8]) -> Result<()> {
                     }
                 }
             }
-            s.group_dms.insert(id, GroupDm { name: c.name, recipients });
+            s.group_dms.insert(id, GroupDm { name: c.name, recipients, raw: None });
         }
     }
     info!(
@@ -151,8 +152,15 @@ fn upsert_private_channel(s: &mut Session, d: &Value) {
             }
         }
         let name = d["name"].as_str().map(str::to_string);
+        // Objet complet gardé pour le renommage temporaire (typing). On ajoute
+        // `recipient_ids` s'il manque, pour couvrir les deux formats de Discord.
+        let mut raw = d.clone();
+        if raw.get("recipient_ids").is_none() && !recipients.is_empty() {
+            raw["recipient_ids"] = Value::Array(recipients.iter().map(|r| Value::String(r.to_string())).collect());
+        }
         let entry = s.group_dms.entry(id).or_default();
         entry.name = name;
+        entry.raw = Some(raw);
         if !recipients.is_empty() {
             entry.recipients = recipients;
         }
@@ -172,6 +180,8 @@ pub fn load_private_channels(app: &App, channels: &[Value]) {
         s.private_channels.len(),
         s.group_dms.len()
     );
+    drop(s);
+    typing::restore_renamed_groups(app);
 }
 
 /// Charge les salons privés avec les en-têtes d'une requête de Phoenix, une
@@ -244,7 +254,7 @@ pub fn on_channel_event(app: &App, t: &str, d: &Value) {
     }
 }
 
-fn group_label(s: &Session, g: &GroupDm) -> String {
+pub(crate) fn group_label(s: &Session, g: &GroupDm) -> String {
     if let Some(name) = g.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
         return name.to_string();
     }
@@ -289,10 +299,17 @@ pub fn patch_profile(app: &App, user_id: u64, body: &[u8]) -> Result<Option<Vec<
         return Ok(None);
     }
     let groups = groups_with(app, user_id);
+    let mut v: Value = serde_json::from_slice(body)?;
+    if app.verbose {
+        debug!("profil {user_id} : structure {}", crate::util::shape(&v, 2));
+    }
     if groups.is_empty() {
+        debug!(
+            "profil {user_id} : aucun groupe en commun ({} groupe(s) connus)",
+            app.session.lock().unwrap().group_dms.len()
+        );
         return Ok(None);
     }
-    let mut v: Value = serde_json::from_slice(body)?;
     let block = format!("👥 Groupes en commun ({}) : {}", groups.len(), groups.join(" • "));
 
     let mut patched = append_bio(v.get_mut("user_profile"), &block);

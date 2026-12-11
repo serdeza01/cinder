@@ -64,19 +64,36 @@ enum Cmd {
     Config,
 }
 
-fn init_tracing(verbose: bool) {
+/// Logs dans la console et dans `cinder.log` (l'ancien est gardé en `cinder.old.log`).
+fn init_tracing(verbose: bool, log_file: Option<std::path::PathBuf>) {
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+
     let default = if verbose { "cinder=debug,warn" } else { "cinder=info,warn" };
     let filter = EnvFilter::try_from_env("CINDER_LOG").unwrap_or_else(|_| EnvFilter::new(default));
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_target(false)
+    let file = log_file.and_then(|path| {
+        let _ = std::fs::rename(&path, path.with_extension("old.log"));
+        std::fs::File::create(&path).ok()
+    });
+    let file_layer = file.map(|f| {
+        tracing_subscriber::fmt::layer()
+            .with_target(false)
+            .with_ansi(false)
+            .with_writer(std::sync::Mutex::new(f))
+    });
+    tracing_subscriber::registry()
+        .with(filter)
+        .with(tracing_subscriber::fmt::layer().with_target(false))
+        .with(file_layer)
         .init();
 }
 
 #[tokio::main]
 async fn main() {
     let cli = Cli::parse();
-    init_tracing(cli.verbose);
+    let is_run = matches!(cli.command, None | Some(Cmd::Run { .. }));
+    let log_file = if is_run { Paths::resolve().ok().map(|p| p.root.join("cinder.log")) } else { None };
+    init_tracing(cli.verbose, log_file);
     // ring : pas besoin de CMake/NASM pour compiler (aws-lc-rs en aurait besoin).
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -204,4 +221,10 @@ fn print_features(app: &App) {
     info!("cache des pièces jointes : {}", on_off(c.attachments.cache));
     info!("typing silencieux : {}", on_off(c.silent_typing.enabled));
     info!("groupes en commun : {}", on_off(c.mutual_groups.enabled));
+    info!("indicateur d'appareil : {}", on_off(c.platform_indicators.enabled));
+    info!(
+        "typing dans la liste : MP {}, groupes {}",
+        on_off(c.typing_indicator.dms),
+        on_off(c.typing_indicator.groups)
+    );
 }

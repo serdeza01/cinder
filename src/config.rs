@@ -66,6 +66,8 @@ pub struct Config {
     pub attachments: AttachmentsConfig,
     pub silent_typing: SilentTypingConfig,
     pub mutual_groups: MutualGroupsConfig,
+    pub platform_indicators: PlatformIndicatorsConfig,
+    pub typing_indicator: TypingIndicatorConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -123,9 +125,11 @@ impl Default for LauncherConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DeletedStyle {
+    /// Texte en rouge (bloc ```ansi```), comme le MessageLogger de Vencord.
+    Ansi,
     /// Contenu d'origine + ligne `-# 🗑️ message supprimé`.
     Subtext,
-    /// Contenu dans un bloc ```diff``` (texte rouge, sans mise en forme).
+    /// Contenu dans un bloc ```diff``` (lignes préfixées par `-`).
     Diff,
 }
 
@@ -160,7 +164,7 @@ impl Default for MessageLoggerConfig {
             ignore_self: true,
             ignore_bots: false,
             log_guilds: true,
-            deleted_style: DeletedStyle::Subtext,
+            deleted_style: DeletedStyle::Ansi,
             max_history: 5,
             retention_days: 14,
             log_retention_days: 180,
@@ -216,6 +220,34 @@ pub struct MutualGroupsConfig {
 impl Default for MutualGroupsConfig {
     fn default() -> Self {
         Self { enabled: true }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlatformIndicatorsConfig {
+    /// Ajoute 💻 / 📱 / 🌐 au statut des gens (liste des MP, membres, profil).
+    pub enabled: bool,
+}
+
+impl Default for PlatformIndicatorsConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TypingIndicatorConfig {
+    /// Affiche « ✍️ écrit… » dans la liste des MP quand quelqu'un t'écrit.
+    pub dms: bool,
+    /// Ajoute ✍️ devant le nom d'un groupe quand quelqu'un y écrit.
+    pub groups: bool,
+}
+
+impl Default for TypingIndicatorConfig {
+    fn default() -> Self {
+        Self { dms: true, groups: true }
     }
 }
 

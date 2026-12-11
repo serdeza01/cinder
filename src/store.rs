@@ -29,6 +29,9 @@ CREATE TABLE IF NOT EXISTS edits (
     edited_at   INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS edits_message ON edits(message_id, seq);
+CREATE TABLE IF NOT EXISTS renamed_groups (
+    channel_id  INTEGER PRIMARY KEY
+);
 "#;
 
 #[derive(Debug, Clone)]
@@ -165,6 +168,25 @@ impl Store {
             row_to_stored,
         )?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Groupes dont le nom affiché dans Phoenix a été modifié (typing) et pas
+    /// encore restauré : sert à réparer l'affichage après un arrêt brutal.
+    pub fn set_group_renamed(&self, channel_id: u64, renamed: bool) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        if renamed {
+            conn.execute("INSERT OR IGNORE INTO renamed_groups (channel_id) VALUES (?1)", params![channel_id as i64])?;
+        } else {
+            conn.execute("DELETE FROM renamed_groups WHERE channel_id = ?1", params![channel_id as i64])?;
+        }
+        Ok(())
+    }
+
+    pub fn renamed_groups(&self) -> Result<Vec<u64>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare_cached("SELECT channel_id FROM renamed_groups")?;
+        let rows = stmt.query_map([], |r| r.get::<_, i64>(0))?;
+        Ok(rows.map(|r| r.map(|v| v as u64)).collect::<Result<_, _>>()?)
     }
 
     /// Supprime les vieux messages. Renvoie le nombre de lignes effacées.

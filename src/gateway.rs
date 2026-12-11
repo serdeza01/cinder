@@ -16,6 +16,7 @@ use http::{Request, Response, StatusCode};
 use hyper::body::Incoming;
 use hyper_util::rt::TokioIo;
 use rustls::pki_types::ServerName;
+use serde_json::{json, Value};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
@@ -128,6 +129,10 @@ struct Pipeline {
     compression: Compression,
     transparent: bool,
     sent_any: bool,
+    /// Dernier numéro de séquence reçu, réutilisé pour nos événements injectés.
+    last_seq: Option<u64>,
+    /// READY/RESUMED reçu : on peut injecter.
+    session_ready: bool,
 }
 
 impl Pipeline {
@@ -138,7 +143,25 @@ impl Pipeline {
             compression,
             transparent,
             sent_any: false,
+            last_seq: None,
+            session_ready: false,
         })
+    }
+
+    fn encode(&mut self, payload: Vec<u8>) -> Result<Message> {
+        Ok(match self.compression {
+            Compression::None => Message::Text(String::from_utf8(payload)?),
+            _ => Message::Binary(self.deflate.push(&payload)?),
+        })
+    }
+
+    /// Événement créé par cinder (typing, restauration…).
+    fn inject(&mut self, t: &str, d: Value) -> Result<Option<Message>> {
+        if self.transparent || !self.session_ready {
+            return Ok(None);
+        }
+        let payload = serde_json::to_vec(&json!({ "op": 0, "t": t, "s": self.last_seq, "d": d }))?;
+        self.encode(payload).map(Some)
     }
 
     fn process(&mut self, app: &Arc<App>, msg: Message) -> Result<Vec<Message>> {
@@ -167,14 +190,18 @@ impl Pipeline {
             }
         };
 
+        let outcome = plugins::on_gateway_payload(app, payload);
+        if outcome.seq.is_some() {
+            self.last_seq = outcome.seq;
+        }
         let mut out = Vec::new();
-        for p in plugins::on_gateway_payload(app, payload) {
-            out.push(match self.compression {
-                Compression::None => Message::Text(String::from_utf8(p)?),
-                _ => Message::Binary(self.deflate.push(&p)?),
-            });
+        for p in outcome.payloads {
+            out.push(self.encode(p)?);
         }
         self.sent_any |= !out.is_empty();
+        if outcome.session_ready {
+            self.session_ready = true;
+        }
         Ok(out)
     }
 }
@@ -209,27 +236,49 @@ where
         anyhow::Ok(())
     };
 
+    let (inject_tx, mut inject_rx) = tokio::sync::mpsc::unbounded_channel();
     let to_phoenix = async {
-        while let Some(msg) = upstream_rx.next().await {
-            let msg = msg?;
-            match msg {
-                Message::Text(_) | Message::Binary(_) => {
-                    for out in pipeline.process(app, msg)? {
+        let mut registered = false;
+        loop {
+            tokio::select! {
+                msg = upstream_rx.next() => {
+                    let Some(msg) = msg else { break };
+                    match msg? {
+                        msg @ (Message::Text(_) | Message::Binary(_)) => {
+                            for out in pipeline.process(app, msg)? {
+                                client_tx.send(out).await?;
+                            }
+                            if pipeline.session_ready && !registered {
+                                // Cette connexion devient la cible des événements injectés.
+                                *app.injector.lock().unwrap() = Some(inject_tx.clone());
+                                registered = true;
+                            }
+                        }
+                        Message::Close(frame) => {
+                            client_tx.send(Message::Close(frame)).await.ok();
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+                Some((t, d)) = inject_rx.recv() => {
+                    if let Some(out) = pipeline.inject(&t, d)? {
                         client_tx.send(out).await?;
                     }
                 }
-                Message::Close(frame) => {
-                    client_tx.send(Message::Close(frame)).await.ok();
-                    break;
-                }
-                _ => {}
             }
         }
         anyhow::Ok(())
     };
 
-    tokio::select! {
+    let result = tokio::select! {
         r = to_discord => r,
         r = to_phoenix => r,
+    };
+    // Cette connexion est fermée : on n'y injecte plus rien.
+    let mut injector = app.injector.lock().unwrap();
+    if injector.as_ref().is_some_and(|tx| tx.same_channel(&inject_tx)) {
+        *injector = None;
     }
+    result
 }

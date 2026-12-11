@@ -158,6 +158,12 @@ pub async fn handle(req: Request<Incoming>, host: String, app: Arc<App>) -> Resu
         }
     };
     let status = upstream.status();
+    if let Route::Profile { user_id } = &route {
+        debug!(
+            "profil {user_id} : HTTP {status}, encodage {:?}",
+            upstream.headers().get(header::CONTENT_ENCODING)
+        );
+    }
 
     match &route {
         Route::MessageList { channel_id } if rewrite && status.is_success() && !is_encoded(upstream.headers()) => {

@@ -8,10 +8,14 @@ Mod local pour **Discord Phoenix**, le client Discord natif écrit en Rust. C'es
 
 | Plugin | Ce qu'il fait |
 | --- | --- |
-| **Message logger : modifications** | Un message modifié affiche ses anciennes versions en dessous (`✏️ avant : …`). |
-| **Message logger : suppressions** | Un message supprimé reste visible avec la mention `🗑️ message supprimé`. Ses pièces jointes restent visibles grâce au cache local. |
+| **Message logger : modifications** | Les anciennes versions d'un message modifié s'affichent au-dessus, en petit texte gris. |
+| **Message logger : suppressions** | Un message supprimé reste visible, en rouge (bloc ```` ```ansi ````). Ses pièces jointes restent visibles grâce au cache local. |
 | **Typing silencieux** | Personne ne voit « … est en train d'écrire » quand tu écris, en serveur comme en MP. |
+| **Typing dans la liste** | Dans la liste des MP : « ✍️ écrit… » dans le statut de la personne qui t'écrit, et ✍️ devant le nom d'un groupe où quelqu'un écrit. |
+| **Indicateur d'appareil** | 💻 PC, 📱 mobile, 🌐 web, 🎮 console, ajoutés au statut personnalisé (liste des MP, membres, profil). |
 | **Groupes en commun** | Le profil d'une personne liste les groupes privés que vous avez en commun (ajouté à la fin de sa bio). |
+
+> Phoenix dessine son interface en natif (GPUI) : impossible d'y injecter du CSS ou des icônes comme Vencord. cinder passe donc par ce que Discord sait déjà afficher (blocs de code colorés, petit texte, statut personnalisé, nom de groupe).
 
 Tout est conservé après un redémarrage : les messages supprimés sont réinsérés dans l'historique quand Phoenix le recharge, et les modifications faites pendant que Phoenix était fermé sont détectées.
 
@@ -74,7 +78,7 @@ log_deletes = true
 ignore_self = true          # tes propres messages ne sont pas gardés
 ignore_bots = false
 log_guilds = true           # false = MP et groupes seulement
-deleted_style = "subtext"   # ou "diff" (texte rouge, sans mise en forme)
+deleted_style = "ansi"      # rouge ; "subtext" (texte normal + mention) ; "diff"
 max_history = 5
 retention_days = 14         # messages ni modifiés ni supprimés
 log_retention_days = 180    # messages modifiés ou supprimés
@@ -93,6 +97,13 @@ enabled = true
 
 [mutual_groups]
 enabled = true
+
+[platform_indicators]
+enabled = true
+
+[typing_indicator]
+dms = true                  # « ✍️ écrit… » dans le statut
+groups = true               # ✍️ devant le nom du groupe
 
 [launcher]
 channel = "stable"          # "ptb", "canary"

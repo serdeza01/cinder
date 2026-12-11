@@ -3,9 +3,11 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use serde_json::Value;
+use tokio::sync::mpsc::UnboundedSender;
 use tokio_rustls::TlsConnector;
 
 use crate::ca::Ca;
@@ -17,6 +19,8 @@ use crate::store::Store;
 pub struct GroupDm {
     pub name: Option<String>,
     pub recipients: HashSet<u64>,
+    /// Objet salon complet tel que Discord l'a envoyé (pour le renommage temporaire).
+    pub raw: Option<Value>,
 }
 
 /// Ce qu'on sait de la session Discord en cours (rempli par READY et les événements).
@@ -28,7 +32,14 @@ pub struct Session {
     pub group_dms: HashMap<u64, GroupDm>,
     /// Noms affichables des utilisateurs connus.
     pub users: HashMap<u64, String>,
+    /// Dernière présence connue de chaque utilisateur, telle que Discord l'a envoyée.
+    pub presences: HashMap<u64, Value>,
+    /// Qui écrit où : salon privé → (utilisateur → fin prévue).
+    pub typing: HashMap<u64, HashMap<u64, Instant>>,
 }
+
+/// Événement à envoyer à Phoenix sur le gateway (type, données).
+pub type Injected = (String, Value);
 
 pub struct App {
     pub cfg: Config,
@@ -47,6 +58,8 @@ pub struct App {
     /// Liste des salons privés chargée via l'API pour la session en cours.
     pub channels_loaded: AtomicBool,
     pub channels_fetching: AtomicBool,
+    /// Canal vers la connexion gateway active, pour envoyer nos propres événements.
+    pub injector: Mutex<Option<UnboundedSender<Injected>>>,
 }
 
 impl App {
@@ -78,6 +91,7 @@ impl App {
             gateway_passthrough: AtomicBool::new(false),
             channels_loaded: AtomicBool::new(false),
             channels_fetching: AtomicBool::new(false),
+            injector: Mutex::new(None),
         }))
     }
 
@@ -104,6 +118,14 @@ impl App {
         let store = Store::open_in_memory().unwrap();
         let attachments = AttachmentCache::new(paths.attachments.clone(), Default::default());
         Self::new(Config::default(), false, ca, store, attachments).unwrap()
+    }
+
+    /// Envoie un événement à Phoenix comme s'il venait de Discord.
+    /// Sans connexion gateway prête, l'événement est abandonné.
+    pub fn inject(&self, t: &str, d: Value) {
+        if let Some(tx) = self.injector.lock().unwrap().as_ref() {
+            let _ = tx.send((t.to_string(), d));
+        }
     }
 
     pub fn self_id(&self) -> Option<u64> {
