@@ -17,7 +17,7 @@ use crate::{install, launcher, ui};
 const HOW_IT_WORKS: &str = "\
 cinder adds mods to Discord Phoenix.
 
-• Deleted messages stay visible in a red card, their images are tinted red.
+• Deleted messages stay visible in red, their images are tinted red.
 • Edited messages show their previous versions in grey above them.
 • React 🗑️ to a deleted or edited message to forget it.
 • Type !cinder clear in a chat to forget its history (!cinder clear all for every chat). These commands are never sent.

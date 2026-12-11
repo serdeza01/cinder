@@ -26,7 +26,7 @@ const REPLY_TTL: Duration = Duration::from_secs(12);
 
 pub const HELP: &str = "\
 **cinder** is running. What it does:
-• Deleted messages stay visible (red card), edited ones show their previous versions in grey.
+• Deleted messages stay visible in red, edited ones show their previous versions in grey.
 • React 🗑️ to a deleted or edited message to forget it.
 • `!cinder clear` forgets the history of this chat, `!cinder clear all` the history everywhere.
 • Your typing indicator is hidden from others.
