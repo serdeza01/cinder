@@ -82,6 +82,29 @@ pub fn background_args(channel: ReleaseChannel) -> Vec<String> {
     }
 }
 
+/// Arguments that restart cinder after an update (in the background, Discord
+/// untouched). Newer versions must keep accepting them. Only Windows installs
+/// updates by itself.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn resume_args(channel: ReleaseChannel) -> Vec<String> {
+    let mut args = vec!["resume".to_string()];
+    if channel != ReleaseChannel::Stable {
+        args.extend(["--channel".to_string(), channel.arg().to_string()]);
+    }
+    args
+}
+
+/// Writes the installed version in these channels' install state (after an update).
+pub fn record_version(channels: &[ReleaseChannel], version: &str) {
+    for channel in channels {
+        let Ok(paths) = Paths::resolve(*channel) else { continue };
+        if let Some(mut state) = load_state(&paths) {
+            state.version = version.to_string();
+            let _ = save_state(&paths, &state);
+        }
+    }
+}
+
 /// Copies the running executable to the install folder (if needed).
 pub fn copy_executable() -> Result<std::path::PathBuf> {
     let exe = installed_exe()?;
@@ -93,7 +116,7 @@ pub fn copy_executable() -> Result<std::path::PathBuf> {
     Ok(exe)
 }
 
-fn same_file(a: &Path, b: &Path) -> bool {
+pub fn same_file(a: &Path, b: &Path) -> bool {
     match (a.canonicalize(), b.canonicalize()) {
         (Ok(a), Ok(b)) => a == b,
         _ => false,
@@ -109,6 +132,8 @@ mod tests {
         assert_eq!(launch_args(ReleaseChannel::Stable), vec!["launch"]);
         assert_eq!(launch_args(ReleaseChannel::Ptb), vec!["launch", "--channel", "ptb"]);
         assert_eq!(background_args(ReleaseChannel::Canary), vec!["background", "--channel", "canary"]);
+        assert_eq!(resume_args(ReleaseChannel::Stable), vec!["resume"]);
+        assert_eq!(resume_args(ReleaseChannel::Ptb), vec!["resume", "--channel", "ptb"]);
     }
 
     #[test]

@@ -9,7 +9,7 @@ use anyhow::Result;
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio_rustls::TlsConnector;
-use tracing::warn;
+use tracing::{info, warn};
 
 use crate::ca::Ca;
 use crate::cdn_cache::AttachmentCache;
@@ -72,6 +72,12 @@ pub struct App {
     pub control_token: String,
     /// Bumped at each change of settings, so that the tray menu can follow.
     pub cfg_version: AtomicU64,
+    /// New versions of cinder.
+    pub updates: crate::update::Updater,
+    /// Notifications waiting for the tray icon to show them.
+    notices: Mutex<Vec<(String, String)>>,
+    /// Set to make cinder quit: the tray loop looks at it every second.
+    pub quit: AtomicBool,
 }
 
 fn random_token() -> String {
@@ -92,6 +98,7 @@ impl App {
         ca: Ca,
         store: Store,
         attachments: AttachmentCache,
+        control_token: Option<String>,
     ) -> Result<Arc<Self>> {
         let http = reqwest::Client::builder()
             .no_proxy()
@@ -120,8 +127,14 @@ impl App {
             channels_loaded: AtomicBool::new(false),
             channels_fetching: AtomicBool::new(false),
             injector: Mutex::new(None),
-            control_token: random_token(),
+            // Kept across a restart (update), so that an open settings page keeps working.
+            control_token: control_token
+                .filter(|t| t.len() == 40 && t.chars().all(|c| c.is_ascii_hexdigit()))
+                .unwrap_or_else(random_token),
             cfg_version: AtomicU64::new(0),
+            updates: crate::update::Updater::new(),
+            notices: Mutex::new(Vec::new()),
+            quit: AtomicBool::new(false),
         }))
     }
 
@@ -169,7 +182,27 @@ impl App {
         let ca = Ca::load_or_create(&paths).unwrap();
         let store = Store::open_in_memory().unwrap();
         let attachments = AttachmentCache::new(paths.attachments.clone(), Default::default());
-        Self::new(Config::default(), paths, false, ca, store, attachments).unwrap()
+        Self::new(Config::default(), paths, false, ca, store, attachments, None).unwrap()
+    }
+
+    /// Shows a system notification (from the tray icon).
+    pub fn notify(&self, title: &str, text: &str) {
+        info!("notification: {title}");
+        self.notices.lock().unwrap().push((title.to_string(), text.to_string()));
+    }
+
+    /// Notifications to show now.
+    pub fn take_notices(&self) -> Vec<(String, String)> {
+        std::mem::take(&mut *self.notices.lock().unwrap())
+    }
+
+    /// Makes cinder quit cleanly (the tray icon goes away), or anyway after a few seconds.
+    pub fn request_quit(&self) {
+        self.quit.store(true, Ordering::Relaxed);
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_secs(8));
+            std::process::exit(0);
+        });
     }
 
     /// Sends an event to Phoenix as if it came from Discord.

@@ -18,6 +18,11 @@ use crate::util::hidden_command;
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
 pub fn installed_exe() -> Result<PathBuf> {
+    // Debug builds can be installed elsewhere (update tests).
+    #[cfg(debug_assertions)]
+    if let Some(dir) = std::env::var_os("CINDER_INSTALL_DIR") {
+        return Ok(PathBuf::from(dir).join("cinder.exe"));
+    }
     let local = std::env::var_os("LOCALAPPDATA").context("LOCALAPPDATA is not set")?;
     Ok(PathBuf::from(local).join("Programs").join("cinder").join("cinder.exe"))
 }

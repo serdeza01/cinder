@@ -93,6 +93,17 @@ pub fn hidden_command(program: &str) -> std::process::Command {
     cmd
 }
 
+/// Opens an address in the default browser.
+pub fn open_url(url: &str) {
+    #[cfg(windows)]
+    let result = hidden_command("rundll32").args(["url.dll,FileProtocolHandler", url]).spawn();
+    #[cfg(not(windows))]
+    let result = std::process::Command::new("open").arg(url).spawn();
+    if let Err(e) = result {
+        tracing::warn!("cannot open the browser: {e}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

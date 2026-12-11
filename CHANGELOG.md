@@ -4,6 +4,17 @@ All notable changes to cinder are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+### Added
+- **Updates**: cinder checks GitHub for a new version a few seconds after it starts, then every 6 hours, and tells you with a notification.
+  - On Windows it downloads the new version in the background and keeps it only if it matches the release's SHA-256 and starts correctly.
+  - It installs it when Discord is closed or when cinder starts (usually at login). Discord stays open and reconnects by itself.
+  - To install right away: **Update now** in the cinder menu, the **Updates** section of the settings page, or `!cinder update`. `!cinder version` shows the version.
+  - The check and the automatic install can be turned off in the settings. On macOS cinder only tells you about new versions.
+
+### Changed
+- When it is asked to exit (update), cinder now removes its tray icon first instead of leaving a ghost icon.
+- Running a newer `cinder.exe` by hand records the new version in the install state.
+
 ## [0.3.0] - 2026-12-11
 
 cinder is now open source, with a settings page, three new mods and Discord PTB, Canary and macOS (experimental) support.

@@ -59,6 +59,26 @@ Discord opened Phoenix to Nitro subscribers on macOS too. cinder builds and pass
 
 cinder looks for Phoenix in `~/Library/Application Support/discord/phoenix-<version>/`, then in `/Applications`. If it does not find it, set `discord_dir` to the Phoenix `.app` in `~/Library/Application Support/cinder/config.toml`. The Dock icon of Discord cannot be redirected: when Discord is opened without cinder, cinder restarts it through itself. cinder starts at login with a LaunchAgent and lives in the menu bar.
 
+## Updates
+
+cinder looks for a new version on GitHub a few seconds after it starts, then every 6 hours, and tells you with a notification when one is out.
+
+On Windows it also installs it by itself:
+
+1. the new `cinder.exe` is downloaded in the background from this repository's latest release;
+2. cinder keeps it only if it matches the SHA-256 published with the release, and if it starts and reports the right version;
+3. it is installed when Discord is closed, or when your computer starts. Discord stays open and reconnects by itself in a second.
+
+To install right away, use any of these:
+
+- the cinder icon → **Update now**;
+- the **Updates** section of the settings page;
+- `!cinder update` in Discord.
+
+`!cinder version` shows your version. Both the check and the automatic install can be turned off on the settings page. On macOS, cinder tells you about new versions and opens the release page.
+
+Versions before 0.4.0 do not update themselves: download the new `cinder.exe` once and run it.
+
 ## Uninstall
 
 Right-click the cinder icon → **Uninstall cinder…**. Your Discord shortcuts and startup settings are restored, the certificate is removed and Discord restarts without cinder. You can also choose to delete the messages and images cinder kept.
@@ -113,6 +133,10 @@ max_listed = 10
 
 [launcher]
 restart_discord_on_quit = true
+
+[updates]
+check = true                # look for new versions on GitHub
+auto_install = true         # Windows: download and install them by themselves
 ```
 
 ## Limitations

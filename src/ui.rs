@@ -61,6 +61,17 @@ mod system {
     pub fn ask(text: &str) -> bool {
         dialog(text, "\"No\", \"Yes\"", "Yes", "note").contains("button returned:Yes")
     }
+
+    pub fn notify(title: &str, text: &str) {
+        let script = format!("display notification {} with title {}", quoted(text), quoted(title));
+        let _ = Command::new("osascript").args(["-e", &script]).spawn();
+    }
+}
+
+/// System notification (on Windows, the tray icon shows them).
+#[cfg(target_os = "macos")]
+pub fn notify(title: &str, text: &str) {
+    system::notify(title, text);
 }
 
 /// Information message.

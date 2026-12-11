@@ -13,6 +13,7 @@
     color-scheme: dark;
   }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 "gg sans", "Segoe UI", system-ui, -apple-system, sans-serif; }
   main { max-width: 760px; margin: 0 auto; padding: 32px 20px 64px; }
   header { display: flex; align-items: center; gap: 14px; margin-bottom: 28px; }
@@ -90,6 +91,25 @@
         <div class="what"><div class="title" id="autostart-title">Start cinder when I log in</div>
           <div class="desc">cinder waits in the background and opens Discord through itself.</div></div>
         <label class="switch"><input type="checkbox" id="autostart"><span class="slider"></span></label>
+      </div>
+    </div>
+
+    <h2>Updates</h2>
+    <div class="card">
+      <div class="row">
+        <div class="what"><div class="title" id="upd-title">cinder</div>
+          <div class="desc" id="upd-desc"></div></div>
+        <button id="upd-action">Check now</button>
+      </div>
+      <div class="row">
+        <div class="what"><div class="title">Look for new versions</div>
+          <div class="desc">cinder asks GitHub for its latest release when it starts, then every 6 hours, and tells you when one is out.</div></div>
+        <label class="switch"><input type="checkbox" data-path="updates.check"><span class="slider"></span></label>
+      </div>
+      <div class="row" id="upd-auto-row">
+        <div class="what"><div class="title">Install updates automatically</div>
+          <div class="desc">New versions are downloaded and checked in the background, then installed when Discord is closed or when your computer starts. Discord stays open and reconnects by itself.</div></div>
+        <label class="switch"><input type="checkbox" data-path="updates.auto_install"><span class="slider"></span></label>
       </div>
     </div>
 
@@ -238,6 +258,29 @@ function render() {
     mods.append(card);
   }
   for (const input of document.querySelectorAll("[data-path]")) input.checked = get(s.settings, input.dataset.path);
+  renderUpdate(s.update, s.version, s.os);
+}
+
+// What the Updates card says, and what its button does.
+function renderUpdate(u, current, os) {
+  const latest = u.latest || "";
+  const busy = { checking: "Checking for updates…", downloading: `Downloading cinder ${latest}…`, installing: `Installing cinder ${latest}… cinder restarts in a few seconds.` }[u.phase];
+  let title, desc, action = null;
+  if (busy) { title = busy; desc = ""; }
+  else if (u.available && u.phase === "ready") { title = `cinder ${latest} is ready`; desc = `You have ${current}. It installs itself when Discord is closed or when your computer starts.`; action = ["Install now", "install"]; }
+  else if (u.available && u.can_install) { title = `cinder ${latest} is out`; desc = `You have ${current}.`; action = ["Install now", "install"]; }
+  else if (u.available) { title = `cinder ${latest} is out`; desc = `You have ${current}. Download it from GitHub.`; action = ["Download…", "page"]; }
+  else if (u.checked_at) { title = `cinder ${current} is up to date`; desc = "Last checked " + new Date(u.checked_at * 1000).toLocaleString() + "."; action = ["Check now", "check"]; }
+  else { title = `cinder ${current}`; desc = "Not checked yet."; action = ["Check now", "check"]; }
+  if (u.error) desc = (desc ? desc + " " : "") + "Last problem: " + u.error;
+  $("upd-title").textContent = title;
+  $("upd-desc").replaceChildren(desc, " ", el("a", { href: u.page, target: "_blank", rel: "noopener noreferrer" }, "What's new"));
+  const button = $("upd-action");
+  button.hidden = !action;
+  if (action) { button.textContent = action[0]; button.dataset.action = action[1]; }
+  $("upd-auto-row").hidden = os !== "windows";
+  clearTimeout(renderUpdate.timer);
+  if (busy) renderUpdate.timer = setTimeout(load, 1500);
 }
 
 // A mod's main switch is one or more settings.
@@ -267,6 +310,27 @@ $("forget").addEventListener("click", async () => {
   if (!confirm("Forget every deleted and edited message kept by cinder?\n\nDeleted messages disappear from Discord, edited ones only show their current version.")) return;
   try { const r = await api("POST", "forget-all"); toast(`${r.forgotten} message(s) forgotten`); load(); }
   catch (e) { toast("Failed: " + e.message, true); }
+});
+$("upd-action").addEventListener("click", async (e) => {
+  const action = e.target.dataset.action;
+  if (action === "page") { window.open(state.update.page, "_blank", "noopener"); return; }
+  if (action === "check") {
+    e.target.disabled = true;
+    try { state = await api("POST", "update/check"); render(); } catch (err) { toast("Failed: " + err.message, true); }
+    e.target.disabled = false;
+    return;
+  }
+  if (action === "install") {
+    const from = state.version;
+    try { state = await api("POST", "update/install"); render(); toast("Installing… cinder restarts in a few seconds"); }
+    catch (err) { toast("Failed: " + err.message, true); return; }
+    // cinder restarts: wait for the new version to answer.
+    for (let i = 0; i < 40; i++) {
+      await new Promise((r) => setTimeout(r, 1500));
+      try { const next = await api("GET", "settings"); if (next.version !== from) { state = next; render(); toast(`Updated to cinder ${next.version} ✓`); return; } } catch (_) {}
+    }
+    load();
+  }
 });
 $("restart").addEventListener("click", async () => {
   try { await api("POST", "restart-discord"); toast("Restarting Discord…"); } catch (e) { toast("Failed: " + e.message, true); }
