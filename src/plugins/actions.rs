@@ -17,18 +17,13 @@ use serde_json::{json, Value};
 use tracing::{debug, info, warn};
 
 use crate::discord_api;
+use crate::plugins::guilds::{self, Guilds};
 use crate::state::App;
 use crate::util::{one_line, snowflake, url_encode};
 
 const DISCORD_EPOCH_MS: u64 = 1_420_070_400_000;
 const SUPPRESS_EMBEDS: u64 = 1 << 2;
 const ADMINISTRATOR: u64 = 1 << 3;
-
-#[derive(Debug, Clone)]
-struct Role {
-    name: String,
-    permissions: u64,
-}
 
 #[derive(Debug, Default)]
 pub struct State {
@@ -39,7 +34,6 @@ pub struct State {
     last_message: HashMap<u64, u64>,
     /// Channel → id of the last message you read.
     read: HashMap<u64, u64>,
-    roles: HashMap<u64, HashMap<u64, Role>>,
     my_roles: HashMap<u64, Vec<u64>>,
     /// Your voice channel.
     my_voice: Option<u64>,
@@ -50,18 +44,13 @@ impl State {
     pub fn my_roles_in(&self, guild: u64) -> Vec<u64> {
         self.my_roles.get(&guild).cloned().unwrap_or_default()
     }
+}
 
-    /// Server-wide permissions of these roles (with @everyone's).
-    pub fn base_permissions(&self, guild: u64, roles: &[u64]) -> u64 {
-        let Some(known) = self.roles.get(&guild) else { return 0 };
-        let everyone = known.get(&guild).map(|r| r.permissions).unwrap_or(0);
-        roles.iter().filter_map(|r| known.get(r)).fold(everyone, |p, r| p | r.permissions)
-    }
-
-    #[cfg(test)]
-    pub fn set_roles_for_tests(&mut self, guild: u64, everyone: u64) {
-        self.roles.entry(guild).or_default().insert(guild, Role { name: "@everyone".into(), permissions: everyone });
-    }
+/// Server-wide permissions of these roles (with @everyone's).
+pub fn base_permissions(guilds: &Guilds, guild: u64, roles: &[u64]) -> u64 {
+    let Some(known) = guilds.by_id.get(&guild).map(|g| &g.roles) else { return 0 };
+    let everyone = known.get(&guild).map(|r| r.permissions).unwrap_or(0);
+    roles.iter().filter_map(|r| known.get(r)).fold(everyone, |p, r| p | r.permissions)
 }
 
 #[derive(Deserialize)]
@@ -80,19 +69,6 @@ struct ReadyData {
 }
 
 fn load_guild(st: &mut State, g: &Value) {
-    let Some(id) = snowflake(&g["id"]) else { return };
-    if let Some(roles) = g["roles"].as_array() {
-        let map = roles
-            .iter()
-            .filter_map(|r| {
-                let rid = snowflake(&r["id"])?;
-                let permissions =
-                    r["permissions"].as_str().and_then(|p| p.parse().ok()).or_else(|| r["permissions"].as_u64())?;
-                Some((rid, Role { name: r["name"].as_str().unwrap_or_default().to_string(), permissions }))
-            })
-            .collect();
-        st.roles.insert(id, map);
-    }
     for channel in g["channels"].as_array().into_iter().flatten() {
         if let (Some(c), Some(last)) = (snowflake(&channel["id"]), snowflake(&channel["last_message_id"])) {
             st.last_message.insert(c, last);
@@ -290,23 +266,72 @@ pub fn snipe(app: &App, channel: u64) -> String {
     format!("🔍 **{who}** deleted, <t:{}:R>:\n>>> {content}", created_at(m.id))
 }
 
-/// Facts about a server.
-pub fn server_info(app: &App, guild: u64) -> String {
-    let s = app.session.lock().unwrap();
-    let Some(g) = s.guilds.by_id.get(&guild) else {
-        return "This is not a server (or cinder does not know it yet).".into();
+/// Facts about a server, as a card (embed), loaded fresh from Discord.
+pub async fn server_info(app: &App, guild: u64) -> Result<Value> {
+    let v = guilds::fetch(app, guild).await?;
+    let (channels, cached) = {
+        let s = app.session.lock().unwrap();
+        let channels = s.guilds.channel_guild.values().filter(|x| **x == guild).count();
+        (channels, s.guilds.by_id.get(&guild).cloned().unwrap_or_default())
     };
-    let channels = s.guilds.channel_guild.values().filter(|x| **x == guild).count();
-    let roles = s.actions.roles.get(&guild).map(HashMap::len).unwrap_or_default();
-    let owner = g.owner_id.map(|o| format!("<@{o}>")).unwrap_or_else(|| "unknown".into());
-    format!(
-        "🏠 **{}**\nOwner: {owner}\nCreated: <t:{}:D> (<t:{}:R>)\nChannels: {channels} · Roles: {roles} · Emojis: {} · Stickers: {}\nId: `{guild}`",
-        g.name,
-        created_at(guild),
-        created_at(guild),
-        g.emojis.len(),
-        g.stickers.len()
-    )
+    let count = |key: &str| v[key].as_u64().map(|n| n.to_string()).unwrap_or_else(|| "?".into());
+    let owner = cached.owner_id.map(|o| format!("<@{o}>")).unwrap_or_else(|| "unknown".into());
+    let verification = ["None", "Low", "Medium", "High", "Highest"]
+        .get(v["verification_level"].as_u64().unwrap_or(0) as usize)
+        .copied()
+        .unwrap_or("?");
+    let mut fields = vec![
+        json!({ "name": "Owner", "value": owner, "inline": true }),
+        json!({ "name": "Created", "value": format!("<t:{}:D>\n<t:{}:R>", created_at(guild), created_at(guild)), "inline": true }),
+        json!({ "name": "Members", "value": format!("{} ({} online)", count("approximate_member_count"), count("approximate_presence_count")), "inline": true }),
+        json!({ "name": "Boosts", "value": format!("{} (level {})", count("premium_subscription_count"), count("premium_tier")), "inline": true }),
+        json!({ "name": "Channels · Roles", "value": format!("{channels} · {}", cached.roles.len()), "inline": true }),
+        json!({ "name": "Emojis · Stickers", "value": format!("{} · {}", cached.emojis.len(), cached.stickers.len()), "inline": true }),
+        json!({ "name": "Verification", "value": verification, "inline": true }),
+    ];
+    if let Some(vanity) = v["vanity_url_code"].as_str() {
+        fields.push(json!({ "name": "Invite", "value": format!("discord.gg/{vanity}"), "inline": true }));
+    }
+    let mut features: Vec<String> = v["features"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|f| f.as_str())
+        .filter(|f| {
+            [
+                "COMMUNITY",
+                "PARTNERED",
+                "VERIFIED",
+                "DISCOVERABLE",
+                "VANITY_URL",
+                "ANIMATED_ICON",
+                "BANNER",
+                "ROLE_ICONS",
+            ]
+            .contains(f)
+        })
+        .map(|f| f.replace('_', " ").to_lowercase())
+        .collect();
+    features.sort();
+    if !features.is_empty() {
+        fields.push(json!({ "name": "Features", "value": features.join(", "), "inline": false }));
+    }
+    let mut embed = json!({
+        "type": "rich",
+        "title": if cached.name.is_empty() { "Server".to_string() } else { cached.name.clone() },
+        "color": 0xf26b3a,
+        "fields": fields,
+        "footer": { "text": format!("Id {guild} · cinder") },
+    });
+    if let Some(text) = v["description"].as_str().filter(|d| !d.is_empty()) {
+        embed["description"] = json!(text);
+    }
+    if let Some(icon) = &cached.icon {
+        let ext = if icon.starts_with("a_") { "gif" } else { "png" };
+        embed["thumbnail"] =
+            json!({ "url": format!("https://cdn.discordapp.com/icons/{guild}/{icon}.{ext}?size=128") });
+    }
+    Ok(embed)
 }
 
 const NOTABLE: [(u64, &str); 12] = [
@@ -325,10 +350,16 @@ const NOTABLE: [(u64, &str); 12] = [
 ];
 
 /// Someone's permissions in a server (its roles, without channel overrides).
-pub fn permissions(app: &App, guild: Option<u64>, user: u64, member_roles: &[u64]) -> String {
+pub async fn permissions(app: &App, guild: Option<u64>, user: u64, member_roles: &[u64]) -> String {
     let Some(guild) = guild else { return "Permissions only exist in servers.".into() };
+    let known = app.session.lock().unwrap().guilds.by_id.get(&guild).is_some_and(|g| !g.roles.is_empty());
+    if !known {
+        if let Err(e) = guilds::fetch(app, guild).await {
+            return format!("Could not load this server's roles: {e:#}");
+        }
+    }
     let s = app.session.lock().unwrap();
-    let Some(roles) = s.actions.roles.get(&guild) else {
+    let Some(roles) = s.guilds.by_id.get(&guild).map(|g| &g.roles) else {
         return "cinder does not know this server's roles yet.".into();
     };
     if s.guilds.by_id.get(&guild).and_then(|g| g.owner_id) == Some(user) {
@@ -427,17 +458,19 @@ mod tests {
             "merged_members": [[{ "user_id": "1", "roles": ["20"] }]],
             "read_state": { "entries": [{ "id": "11", "last_message_id": "400" }, { "id": "12", "last_message_id": "300" }] }
         }});
-        on_ready(app, &serde_json::to_vec(&raw).unwrap()).unwrap();
+        let raw = serde_json::to_vec(&raw).unwrap();
+        guilds::on_ready(app, &raw).unwrap();
+        on_ready(app, &raw).unwrap();
     }
 
-    #[test]
-    fn computes_permissions_from_roles() {
+    #[tokio::test]
+    async fn computes_permissions_from_roles() {
         let app = App::for_tests();
         ready(&app);
         assert_eq!(my_roles(&app, 10), vec![20]);
-        let text = permissions(&app, Some(10), 1, &[20]);
+        let text = permissions(&app, Some(10), 1, &[20]).await;
         assert!(text.contains("Kick Members") && text.contains("Manage Messages") && text.contains("Mods"), "{text}");
-        assert!(permissions(&app, None, 1, &[]).contains("only exist"));
+        assert!(permissions(&app, None, 1, &[]).await.contains("only exist"));
     }
 
     #[test]

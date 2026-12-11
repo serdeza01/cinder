@@ -233,6 +233,12 @@ fn dispatch(app: &Arc<App>, t: &str, v: &mut Value) -> Result<Action> {
     }
 }
 
+/// A payload Phoenix sends to the gateway, changed by the mods that need it
+/// (identify for hidden channels, presence updates for the status mods).
+pub fn from_phoenix(app: &App, text: &str) -> Option<String> {
+    risky::identify(app, text).or_else(|| status::from_phoenix(app, text))
+}
+
 /// READY changed by the mods that need it (Fake Nitro's picker, experiments,
 /// hidden channels), parsed once for all of them.
 fn patch_ready(app: &Arc<App>, raw: &[u8]) -> Result<Option<Vec<Vec<u8>>>> {

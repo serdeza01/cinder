@@ -28,6 +28,11 @@ All notable changes to cinder are listed here. The format follows [Keep a Change
   - a search over the deleted and edited messages cinder kept.
 - **Tray menu**: one submenu per category.
 
+### Fixed
+- Answers of the cinder app no longer show twice (Phoenix's "is thinking…" message is replaced).
+- Server details (name, owner, roles, emojis) are known even though Phoenix only gets the changes of its cached servers at login: cinder keeps its own cache and completes it from Discord's API in the background. The owner crown, permissions, Fake Nitro and `/cinder server` (now a card with members, boosts and more) rely on it.
+- Show hidden channels asks Discord for full servers at login, otherwise there was nothing to reveal.
+
 ### Changed
 - Every mod comes from one catalog: the settings page, the tray menu, the panel in Discord and `!cinder on|off` show the same list.
 - Mods that use an outside service (Music presence, Translate, DeArrow, USRBG, ReviewDB) say so in the settings and, except Translate, are off by default.
