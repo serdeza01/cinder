@@ -13,8 +13,9 @@ use crate::state::App;
 
 /// Mods that can be turned off in one server or chat: the ones that act on
 /// the messages of a chat.
-pub const SCOPABLE: [&str; 18] = [
+pub const SCOPABLE: [&str; 19] = [
     "logger",
+    "filters",
     "ghost-alerts",
     "keywords",
     "spoilers",

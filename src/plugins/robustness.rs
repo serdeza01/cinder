@@ -402,6 +402,13 @@ fn app_with_every_mod() -> Arc<App> {
         c.local_names.names = vec![format!("{FRIEND}: Bestie")];
         c.text_replace.rules = vec!["hello => hi".into(), "/w(or)ld/ => $1".into()];
         c.tags.tags = vec!["sig: — sent with cinder".into()];
+        c.filters.rules = vec![
+            "secret => spoiler".into(),
+            "/sp[a]m/ => hide".into(),
+            "hello => notify".into(),
+            "world => ***".into(),
+            "friend => mark".into(),
+        ];
         // Some mods off in one server and one chat: the per-server lookups run too.
         c.per_server.off =
             vec![format!("{GUILD}: spoilers, logger  # Test server"), format!("{DM}: keywords, dearrow")];

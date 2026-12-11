@@ -102,6 +102,7 @@ pub struct Config {
     pub translate: TranslateConfig,
     pub narrator: NarratorConfig,
     pub per_server: PerServerConfig,
+    pub filters: FiltersConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -508,6 +509,8 @@ pub struct ModsConfig {
     pub show_hidden_channels: bool,
     /// Phoenix is told you are Discord staff (experiments).
     pub experiments: bool,
+    /// Your own rules for the messages you receive ([filters]).
+    pub message_filters: bool,
 }
 
 impl Default for ModsConfig {
@@ -554,6 +557,7 @@ impl Default for ModsConfig {
             review_db: false,
             show_hidden_channels: false,
             experiments: false,
+            message_filters: false,
         }
     }
 }
@@ -667,6 +671,14 @@ impl Default for NarratorConfig {
     fn default() -> Self {
         Self { joins: true, leaves: true, moves: true }
     }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FiltersConfig {
+    /// One rule per line: `text => action` or `/regex/ => action`. Actions:
+    /// hide, spoiler, notify, mark, or a text that replaces the match.
+    pub rules: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

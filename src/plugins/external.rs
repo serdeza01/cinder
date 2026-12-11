@@ -222,6 +222,83 @@ async fn reviews(user: u64) -> Option<(u64, Vec<String>)> {
     Some((count, lines))
 }
 
+// ---- ReviewDB: writing reviews ----
+
+const REVIEWDB_API: &str = "https://manti.vendicated.dev/api/reviewdb";
+/// ReviewDB's Discord app, and where Discord sends its authorization (as in
+/// Vencord's ReviewDB plugin).
+const REVIEWDB_CLIENT_ID: &str = "915703782174752809";
+const REVIEWDB_REDIRECT: &str = "https://manti.vendicated.dev/api/reviewdb/auth";
+/// ReviewDB's token, kept apart from the settings (never in exports or on
+/// the settings page) and only ever sent to ReviewDB.
+const REVIEWDB_TOKEN_FILE: &str = "reviewdb-token.txt";
+
+pub fn reviewdb_token(app: &App) -> Option<String> {
+    let token = std::fs::read_to_string(app.paths.root.join(REVIEWDB_TOKEN_FILE)).ok()?;
+    let token = token.trim();
+    (!token.is_empty()).then(|| token.to_string())
+}
+
+pub fn forget_reviewdb_token(app: &App) {
+    let _ = std::fs::remove_file(app.paths.root.join(REVIEWDB_TOKEN_FILE));
+}
+
+/// Connects cinder to ReviewDB to write reviews: Discord authorizes
+/// ReviewDB's app on your account (scope "identify" only), then ReviewDB
+/// gives a token for it.
+pub async fn connect_reviewdb(app: &App) -> Result<()> {
+    let path = format!(
+        "/oauth2/authorize?client_id={REVIEWDB_CLIENT_ID}&response_type=code&redirect_uri={}&scope=identify",
+        crate::util::url_encode(REVIEWDB_REDIRECT)
+    );
+    let body = json!({ "permissions": "0", "authorize": true, "integration_type": 0 });
+    let answer = crate::discord_api::call(app, http::Method::POST, &path, Some(&body)).await?;
+    let location = answer["location"].as_str().context("Discord did not authorize ReviewDB")?;
+    if !location.starts_with(REVIEWDB_REDIRECT) {
+        anyhow::bail!("unexpected answer from Discord");
+    }
+    let separator = if location.contains('?') { '&' } else { '?' };
+    let resp = client()
+        .get(format!("{location}{separator}clientMod=cinder"))
+        .header(http::header::ACCEPT, "application/json")
+        .send()
+        .await
+        .context("cannot reach ReviewDB")?;
+    let ok = resp.status().is_success();
+    let v: Value = serde_json::from_slice(&resp.bytes().await?).unwrap_or_default();
+    if !ok {
+        anyhow::bail!("ReviewDB refused: {}", v["message"].as_str().unwrap_or("no reason given"));
+    }
+    let token = v["token"].as_str().filter(|t| !t.is_empty()).context("ReviewDB sent no token")?;
+    std::fs::write(app.paths.root.join(REVIEWDB_TOKEN_FILE), token)?;
+    tracing::info!("connected to ReviewDB");
+    Ok(())
+}
+
+/// Writes (or replaces) your review of a user. Returns ReviewDB's answer.
+pub async fn add_review(app: &App, user: u64, comment: &str) -> Result<String> {
+    let token = reviewdb_token(app).context("cinder is not connected to ReviewDB")?;
+    let resp = client()
+        .put(format!("{REVIEWDB_API}/users/{user}/reviews"))
+        .header(http::header::ACCEPT, "application/json")
+        .header(http::header::CONTENT_TYPE, "application/json")
+        .header(http::header::AUTHORIZATION, token)
+        .body(serde_json::to_vec(&json!({ "userid": user.to_string(), "comment": comment }))?)
+        .send()
+        .await
+        .context("cannot reach ReviewDB")?;
+    let status = resp.status();
+    let v: Value = serde_json::from_slice(&resp.bytes().await?).unwrap_or_default();
+    let message = v["message"].as_str().unwrap_or_default().to_string();
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+        forget_reviewdb_token(app);
+        anyhow::bail!("ReviewDB no longer accepts cinder's connection: connect again");
+    }
+    if !status.is_success() {
+        anyhow::bail!("ReviewDB refused ({status}): {message}");
+    }
+    Ok(if message.is_empty() { "Review posted.".into() } else { message })
+}
 /// Does any of these mods change profiles?
 pub fn changes_profiles(app: &App) -> bool {
     let m = &app.cfg().mods;

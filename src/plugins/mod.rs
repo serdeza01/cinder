@@ -6,6 +6,7 @@ pub mod clean_links;
 pub mod commands;
 pub mod discord_app;
 pub mod external;
+pub mod filters;
 pub mod guilds;
 pub mod message_logger;
 pub mod mutual_groups;
@@ -145,7 +146,7 @@ fn dispatch(app: &Arc<App>, t: &str, v: &mut Value) -> Result<Action> {
         "MESSAGE_CREATE" => {
             guilds::on_event(app, t, d);
             actions::on_event(app, t, d);
-            if received::should_drop(app, d) {
+            if received::should_drop(app, d) || filters::hides(app, d) {
                 return Ok(Action::Replace(Vec::new()));
             }
             let adjusted = received::adjust_message(app, d);
@@ -153,18 +154,20 @@ fn dispatch(app: &Arc<App>, t: &str, v: &mut Value) -> Result<Action> {
             received::observe_message(app, d);
             // Logged as is first, decorated afterwards.
             message_logger::on_create(app, d)?;
+            let filtered = filters::apply(app, d, true);
             let decorated = presence::decorate_message_author(app, d) | external::dearrow(app, d);
             received::enrich_later(app, d);
-            Ok(if adjusted || decorated { Action::Modified } else { Action::Pass })
+            Ok(if adjusted || filtered || decorated { Action::Modified } else { Action::Pass })
         }
         "MESSAGE_UPDATE" => {
-            if received::should_drop(app, d) {
+            if received::should_drop(app, d) || filters::hides(app, d) {
                 return Ok(Action::Replace(Vec::new()));
             }
             let adjusted = received::adjust_message(app, d);
             let content = message_logger::on_update(app, d)?;
+            let filtered = filters::apply(app, d, false);
             let author = presence::decorate_message_author(app, d) | external::dearrow(app, d);
-            Ok(if adjusted || content || author { Action::Modified } else { Action::Pass })
+            Ok(if adjusted || content || filtered || author { Action::Modified } else { Action::Pass })
         }
         "MESSAGE_DELETE" => Ok(match message_logger::on_delete(app, d)? {
             Some(msg) => Action::Replace(vec![dispatch_event("MESSAGE_UPDATE", &seq, msg)]),
@@ -253,6 +256,7 @@ pub fn from_phoenix(app: &App, text: &str) -> Option<String> {
 /// After a crash (safe mode): locks the crashed code held work again.
 pub fn clear_poison() {
     external::clear_poison();
+    filters::clear_poison();
     outgoing::clear_poison();
     received::clear_poison();
 }

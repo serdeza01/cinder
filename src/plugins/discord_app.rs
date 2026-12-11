@@ -59,6 +59,7 @@ pub const SHOW_PREVIEWS: &str = "Show link previews";
 /// Right-click a user → Apps.
 pub const SET_NICKNAME: &str = "Set my nickname for them";
 pub const PERMISSIONS: &str = "Server permissions";
+pub const WRITE_REVIEW: &str = "Write a ReviewDB review";
 
 /// The app as listed with the commands.
 fn application() -> Value {
@@ -140,6 +141,7 @@ fn commands() -> &'static [Value] {
             (MESSAGE_COMMAND, SHOW_PREVIEWS, "", json!([])),
             (USER_COMMAND, SET_NICKNAME, "", json!([])),
             (USER_COMMAND, PERMISSIONS, "", json!([])),
+            (USER_COMMAND, WRITE_REVIEW, "", json!([])),
         ];
         defs.into_iter()
             .enumerate()
@@ -692,6 +694,35 @@ async fn respond(app: &Arc<App>, payload: &Value) -> Reply {
                                 .unwrap_or_else(|e| format!("Could not show the previews: {e:#}")),
                         ))
                     }
+                    WRITE_REVIEW => {
+                        let user = &data["resolved"]["users"][target.to_string()];
+                        let name = user["global_name"].as_str().or_else(|| user["username"].as_str()).unwrap_or("them");
+                        if crate::plugins::external::reviewdb_token(app).is_none() {
+                            Reply::Message(View {
+                                content: "⭐ To write reviews, cinder connects to ReviewDB with your Discord account, like \
+                                          Vencord does: Discord lets ReviewDB's app know who you are (nothing else), and \
+                                          ReviewDB gives cinder a key, kept on this computer."
+                                    .into(),
+                                components: vec![row(vec![button(PRIMARY, "Connect ReviewDB", "⭐", "cinder:reviewdb-connect")])],
+                                embeds: Vec::new(),
+                            })
+                        } else {
+                            Reply::Modal {
+                                custom_id: format!("cinder:review:{target}"),
+                                title: crate::util::one_line(&format!("Review of {name}"), 40),
+                                components: vec![row(vec![json!({
+                                    "type": 4,
+                                    "custom_id": "comment",
+                                    "label": "Your review (public on ReviewDB)",
+                                    "style": 2,
+                                    "min_length": 1,
+                                    "max_length": 1000,
+                                    "required": true,
+                                    "placeholder": "Everyone using ReviewDB will see it",
+                                })])],
+                            }
+                        }
+                    }
                     other => Reply::Message(View::text(format!("Unknown action: {other}"))),
                 }
             }
@@ -736,26 +767,39 @@ async fn respond(app: &Arc<App>, payload: &Value) -> Reply {
             _ => Reply::Message(home(app, None)),
         },
         MESSAGE_COMPONENT => component(app, payload, channel_id),
-        MODAL_SUBMIT => modal_submit(app, data),
+        MODAL_SUBMIT => match data["custom_id"].as_str().and_then(|c| c.strip_prefix("cinder:review:")) {
+            Some(user) => {
+                let user = user.parse().unwrap_or_default();
+                let comment = modal_value(data, "comment");
+                Reply::Message(View::text(match crate::plugins::external::add_review(app, user, &comment).await {
+                    Ok(answer) => format!("⭐ {answer}"),
+                    Err(e) => format!("Could not post the review: {e:#}"),
+                }))
+            }
+            None => modal_submit(app, data),
+        },
         _ => Reply::Message(home(app, None)),
     }
 }
 
 /// A window was filled in.
+/// The text typed in a field of a submitted window.
+fn modal_value(data: &Value, field: &str) -> String {
+    data["components"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|r| r["components"].as_array().into_iter().flatten())
+        .find(|c| c["custom_id"] == field)
+        .and_then(|c| c["value"].as_str())
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
 fn modal_submit(app: &Arc<App>, data: &Value) -> Reply {
     let custom_id = data["custom_id"].as_str().unwrap_or_default();
-    let value = |field: &str| {
-        data["components"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .flat_map(|r| r["components"].as_array().into_iter().flatten())
-            .find(|c| c["custom_id"] == field)
-            .and_then(|c| c["value"].as_str())
-            .unwrap_or_default()
-            .trim()
-            .to_string()
-    };
+    let value = |field: &str| modal_value(data, field);
     if let Some(user) = custom_id.strip_prefix("cinder:nick:").and_then(|u| u.parse::<u64>().ok()) {
         let nickname = value("nickname").replace(':', " ");
         settings::update(app, |c| {
@@ -925,6 +969,22 @@ fn component(app: &Arc<App>, payload: &Value, channel_id: Option<u64>) -> Reply 
                 info!("{id} {} in one {kind} (Discord panel)", if off { "back on" } else { "off" });
             }
             Reply::Update(here_view(app, guild, channel, chat))
+        }
+        ("reviewdb-connect", _) => {
+            let app2 = app.clone();
+            tokio::spawn(async move {
+                match crate::plugins::external::connect_reviewdb(&app2).await {
+                    Ok(()) => app2.notify(
+                        "cinder is connected to ReviewDB",
+                        "Right-click someone again → Apps → cinder → Write a ReviewDB review.",
+                    ),
+                    Err(e) => app2.notify("cinder could not connect to ReviewDB", &format!("{e:#}")),
+                }
+            });
+            Reply::Update(View::text(
+                "⭐ Connecting to ReviewDB… A notification tells you when it is done. Then right-click the person \
+                 again → Apps → cinder → Write a ReviewDB review.",
+            ))
         }
         ("help", _) => Reply::Update(help_view()),
         ("readall", _) => {

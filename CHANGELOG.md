@@ -15,6 +15,9 @@ All notable changes to cinder are listed here. The format follows [Keep a Change
 - **Beta versions**: turn on **Get beta versions** to also get pre-releases (`x.y.z-beta.n`).
 - **Per-server settings**: turn a mod off in one server, channel or DM only, from `/cinder menu` → **Turn mods off here only**, or on the settings page. Works for the 18 mods that act on chats (message logger, alerts, spoilers, previews, DeArrow, silent typing, sending mods).
 - **History on the settings page**: filter deleted or edited messages, load more than the first page, and export them as a readable page (HTML), a spreadsheet (CSV) or data (JSON).
+- **Message filters**: your own rules for the messages you receive, `text => action` or `/regex/ => action`: hide, spoiler, notify, mark, or a text that replaces the match. Never applied to your own messages; the message logger keeps the original. Can be turned off per server.
+- **Write ReviewDB reviews**: right-click someone → Apps → cinder → Write a ReviewDB review. The first time, cinder connects to ReviewDB with your Discord account (Discord authorizes ReviewDB's app, scope `identify`, like Vencord does); ReviewDB's key stays in `reviewdb-token.txt`, never in the settings or exports.
+- Fake Nitro's “pretend to have Nitro” option now says it may unlock higher stream qualities (not tested).
 
 ### Fixed
 - Mods could crash on unexpected data from Discord (a field of another type than usual), found by the new tests: Fake Nitro's picker, Experiments, Show hidden channels, the status mods, Reveal spoilers and the mods that change sent messages.
