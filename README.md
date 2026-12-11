@@ -18,6 +18,7 @@ Mods for **Discord Phoenix**, Discord's new native client written in Rust. Think
 - **Deleted attachments**: images and files of deleted messages stay visible, tinted red.
 - **Hide blocked people**: their messages disappear completely.
 - **Show likely spam** and **Reveal spoilers**.
+- **Message filters**: your own rules, one per line (`text => action`): hide a message, show it as a spoiler, get a notification, mark it, or replace words.
 - **Message link previews**: a link to a Discord message shows a preview of it.
 - **Fix missing replies**: replies and @mentions Phoenix could not load are loaded from Discord.
 
@@ -27,14 +28,14 @@ Mods for **Discord Phoenix**, Discord's new native client written in Rust. Think
 - **Tags**: `;;name` inserts a text you saved.
 - **Text replace**: your own `find => replace` rules (or `/regex/`).
 - **No reply ping**, **Unindent code**, **Anonymous file names**.
-- **Fake Nitro**: emojis and stickers you cannot use are sent as images.
+- **Fake Nitro**: emojis and stickers you cannot use are sent as images. Its “pretend to have Nitro” option may also unlock higher stream qualities (not tested).
 
 **👤 People & profiles**
 - **Typing indicator** in your DM list, **Device icons** (💻 📱 🌐 🎮) after names, **Mutual groups** in profiles.
 - **Local nicknames**: your own nickname for someone, only you see it (right-click them → Apps → cinder).
 - **Show usernames** ("Nick (username)"), **Owner crown** 👑, **Timeout duration** ⏳.
 - Profiles show the **voice channel** someone is in and the **names they used before**.
-- **No profile themes**, or the colors Vencord users hide in their bio (**Fake profile themes**), **USRBG banners**, **ReviewDB** reviews.
+- **No profile themes**, or the colors Vencord users hide in their bio (**Fake profile themes**), **USRBG banners**, **ReviewDB** reviews (read them in profiles, write one from the right-click menu).
 
 **🎮 Status & activity**
 - **Hide my activity** (games, music, streams), **Custom activity** (`/cinder activity`), **Do not disturb in game**, **Never idle**, **Music presence** (Last.fm, ListenBrainz).

@@ -156,6 +156,7 @@ impl Route {
                     || cfg.mods.no_blocked_messages
                     || cfg.mods.reveal_spoilers
                     || cfg.mods.show_likely_spam
+                    || cfg.mods.message_filters
             }
             Route::Profile { .. } => {
                 cfg.mutual_groups.enabled || received::changes_profiles(app) || external::changes_profiles(app)

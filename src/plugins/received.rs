@@ -321,15 +321,20 @@ pub fn adjust_message(app: &App, msg: &mut Value) -> bool {
 /// A list of messages (history): blocked people, spam and spoilers.
 pub fn patch_message_list(app: &App, body: &[u8]) -> Option<Vec<u8>> {
     let cfg = app.cfg();
-    if !(cfg.mods.no_blocked_messages || cfg.mods.show_likely_spam || cfg.mods.reveal_spoilers) {
+    if !(cfg.mods.no_blocked_messages
+        || cfg.mods.show_likely_spam
+        || cfg.mods.reveal_spoilers
+        || cfg.mods.message_filters)
+    {
         return None;
     }
     let mut list: Vec<Value> = serde_json::from_slice(body).ok()?;
     let before = list.len();
-    list.retain(|m| !should_drop(app, m));
+    list.retain(|m| !should_drop(app, m) && !crate::plugins::filters::hides(app, m));
     let mut changed = list.len() != before;
     for m in &mut list {
         changed |= adjust_message(app, m);
+        changed |= crate::plugins::filters::apply(app, m, false);
     }
     if changed {
         serde_json::to_vec(&list).ok()
