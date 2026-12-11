@@ -95,8 +95,9 @@ fn process(app: &Arc<App>, t: &str, raw: &[u8]) -> Result<Option<Vec<Vec<u8>>>> 
         | "PRESENCE_UPDATE"
         | "READY_SUPPLEMENTAL"
         | "GUILD_MEMBER_LIST_UPDATE"
-        | "GUILD_MEMBERS_CHUNK"
-        | "DELETED_ENTITY_IDS" => {}
+        | "GUILD_MEMBERS_CHUNK" => {}
+        // Only read to log its shape.
+        "DELETED_ENTITY_IDS" if app.verbose => {}
         _ => return Ok(None),
     }
 
