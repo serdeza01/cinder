@@ -38,9 +38,9 @@ tokio-tungstenite = { version = "0.24", default-features = false, features = ["h
 toml = "0.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-tray-icon = "0.19"
-webpki-roots = "0.26"
-zstd = "0.13"
+tray-icon = "0.26"
+webpki-roots = "1.0"
+zstd = "0.14"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [

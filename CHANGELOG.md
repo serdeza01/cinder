@@ -23,6 +23,7 @@ All notable changes to cinder are listed here. The format follows [Keep a Change
 - Discord PTB and Canary support: each Discord running Phoenix gets its own cinder (port, settings, history, tray icon, shortcuts and startup entry). The certificate and the attachment cache are shared. The installer sets up every Discord it finds; `--channel ptb` selects one from the command line.
 
 ### Changed
+- Dependencies updated: tray-icon 0.26, zstd 0.14, webpki-roots 1.0, sysinfo 0.40, rcgen 0.14.
 - The watchdog that restarts Discord through cinder costs about 11 times less CPU: every second it only looks at the owners of windows (0.09 ms instead of 7 ms on a busy computer), and lists every process every 10 seconds.
 - Gateway events are recompressed with faster settings (Phoenix is on the same computer) and no longer copied before being decompressed.
 - Deleted messages are shown in red text again by default (`deleted_style = "ansi"`). The card with a red bar is still available with `deleted_style = "embed"`.
