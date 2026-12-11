@@ -103,6 +103,7 @@ pub struct Config {
     pub narrator: NarratorConfig,
     pub per_server: PerServerConfig,
     pub filters: FiltersConfig,
+    pub online_alerts: OnlineAlertsConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -511,6 +512,8 @@ pub struct ModsConfig {
     pub experiments: bool,
     /// Your own rules for the messages you receive ([filters]).
     pub message_filters: bool,
+    /// A notification when people you chose come online ([online_alerts]).
+    pub online_alerts: bool,
 }
 
 impl Default for ModsConfig {
@@ -558,6 +561,7 @@ impl Default for ModsConfig {
             show_hidden_channels: false,
             experiments: false,
             message_filters: false,
+            online_alerts: false,
         }
     }
 }
@@ -679,6 +683,21 @@ pub struct FiltersConfig {
     /// One rule per line: `text => action` or `/regex/ => action`. Actions:
     /// hide, spoiler, notify, mark, or a text that replaces the match.
     pub rules: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OnlineAlertsConfig {
+    /// One person per line: their user id, optionally followed by `# name`.
+    pub people: Vec<String>,
+    /// No notification while you are in Do not disturb.
+    pub quiet_in_dnd: bool,
+}
+
+impl Default for OnlineAlertsConfig {
+    fn default() -> Self {
+        Self { people: Vec::new(), quiet_in_dnd: true }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

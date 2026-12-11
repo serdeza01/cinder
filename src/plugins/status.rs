@@ -45,6 +45,11 @@ fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or_default()
 }
 
+/// Did you choose Do not disturb?
+pub fn is_dnd(s: &crate::state::Session) -> bool {
+    s.status.chosen_status.as_deref() == Some("dnd")
+}
+
 /// Does any mod change your presence?
 fn active(cfg: &Config) -> bool {
     let m = &cfg.mods;

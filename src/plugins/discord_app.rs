@@ -62,6 +62,7 @@ pub const REMIND_ME: &str = "Remind me";
 pub const SET_NICKNAME: &str = "Set my nickname for them";
 pub const PERMISSIONS: &str = "Server permissions";
 pub const WRITE_REVIEW: &str = "Write a ReviewDB review";
+pub const ONLINE_ALERTS: &str = "Online alerts";
 
 /// The app as listed with the commands.
 fn application() -> Value {
@@ -147,6 +148,7 @@ fn commands() -> &'static [Value] {
             (USER_COMMAND, WRITE_REVIEW, "", json!([])),
             // Added last: the ids of the others stay the same.
             (MESSAGE_COMMAND, REMIND_ME, "", json!([])),
+            (USER_COMMAND, ONLINE_ALERTS, "", json!([])),
         ];
         defs.into_iter()
             .enumerate()
@@ -740,6 +742,12 @@ async fn respond(app: &Arc<App>, payload: &Value) -> Reply {
                             }
                         }
                     }
+                    ONLINE_ALERTS => {
+                        let user = &data["resolved"]["users"][target.to_string()];
+                        let name = user["global_name"].as_str().or_else(|| user["username"].as_str()).unwrap_or("them");
+                        let watching = crate::plugins::online::toggle(app, target, name);
+                        Reply::Message(online_view(target, name, watching))
+                    }
                     REMIND_ME => {
                         let message = &data["resolved"]["messages"][target.to_string()];
                         let draft = Draft::of(message, channel_id.unwrap_or_default(), snowflake(&payload["guild_id"]));
@@ -865,6 +873,24 @@ fn local_time(unix: i64) -> String {
 /// A reminder as the text of a link (no brackets to break it).
 fn reminder_link(r: &Reminder, width: usize) -> String {
     format!("[{}]({})", r.summary(width).replace(['[', ']'], ""), r.link())
+}
+
+/// After turning online alerts on or off for someone.
+fn online_view(id: u64, name: &str, watching: bool) -> View {
+    let (content, label, emoji) = if watching {
+        (
+            format!("🟢 cinder will tell you when **{name}** comes online (a notification on your computer).\n-# Someone back within 5 minutes is not announced again. Everyone you chose: settings page → Online alerts."),
+            "Stop",
+            "🔕",
+        )
+    } else {
+        (format!("🔕 No more alerts when **{name}** comes online."), "Undo", "🟢")
+    };
+    View {
+        content,
+        embeds: Vec::new(),
+        components: vec![row(vec![button(SECONDARY, label, emoji, &format!("cinder:online-toggle:{id}"))])],
+    }
 }
 
 /// When to be reminded of a message.
@@ -1172,6 +1198,12 @@ fn component(app: &Arc<App>, payload: &Value, channel_id: Option<u64>) -> Reply 
         }
         ("reminders", _) => Reply::Update(reminders_view(app, None)),
         ("remind-done", _) => Reply::Update(View::text("✅ Done.")),
+        ("online-toggle", Some(id)) => {
+            let id: u64 = id.parse().unwrap_or_default();
+            let name = crate::plugins::online::name_of(app, id);
+            let watching = crate::plugins::online::toggle(app, id, &name);
+            Reply::Update(online_view(id, &name, watching))
+        }
         ("help", _) => Reply::Update(help_view()),
         ("readall", _) => {
             // The ack can take a moment: the panel says it started.
