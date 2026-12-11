@@ -13,7 +13,7 @@ Mods for **Discord Phoenix**, Discord's new native client written in Rust. Think
 
 | Mod | What it does |
 | --- | --- |
-| **Message logger** | Deleted messages stay visible, in red. Edited messages show their previous versions in small grey text above them. |
+| **Message logger** | Deleted messages stay visible, in red. Edited messages show their previous versions in small grey text above them. Deleted messages that mentioned you are flagged *👻 ghost ping*. |
 | **Deleted attachments** | Images and files of deleted messages stay visible (kept in a local cache), and deleted images are tinted red. |
 | **Silent typing** | Nobody sees "… is typing" when you type, in servers or DMs. |
 | **Typing indicator** | "✍️ typing…" appears in your DM list when someone is typing to you, and ✍️ before the name of a group DM where someone is typing. |

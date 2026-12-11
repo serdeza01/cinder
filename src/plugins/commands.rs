@@ -39,6 +39,7 @@ const LIST_TTL: Duration = Duration::from_secs(90);
 pub const HELP: &str = "\
 **cinder** is running. What it does:
 • Deleted messages stay visible in red, edited ones show their previous versions in grey.
+• 👻 flags deleted messages that mentioned you (ghost pings).
 • Reply 🗑️ to a deleted or edited message (or react 🗑️) to forget it.
 • `!cinder clear` forgets the history of this chat, `!cinder clear all` the history everywhere.
 • Your typing indicator is hidden from others.

@@ -11,6 +11,7 @@ All notable changes to cinder are listed here. The format follows [Keep a Change
 - `!cinder mods`, `!cinder on <mod>` and `!cinder off <mod>` turn mods on or off from Discord.
 - Quick forget: reply 🗑️ (or `!cinder forget`) to a deleted or edited message to forget it at once. The reply is never sent to Discord; a 🗑️ reply to a normal message is sent as usual.
 - Clean links: tracking parameters (`utm_*`, `fbclid`, YouTube and Spotify `si`…) are removed from the links you send or edit (`!cinder off links` to turn it off).
+- Ghost pings: a deleted message that mentioned you (or `@everyone`) is flagged *👻 ghost ping: you were mentioned*.
 - CI on every pull request: format check, clippy (warnings as errors), tests and release build.
 - `CONTRIBUTING.md`, pull request template and this changelog.
 - Credits to Vencord, and how cinder was built (with Claude Code), in the README.
