@@ -47,7 +47,9 @@ pub enum Route {
         channel_id: u64,
     },
     /// Upload slots asked before sending files.
-    UploadSlots,
+    UploadSlots {
+        channel_id: u64,
+    },
     Reaction {
         channel_id: u64,
         message_id: u64,
@@ -113,7 +115,9 @@ impl Route {
                 ("PATCH", ["channels", c, "messages", _]) => {
                     id(c).map_or(Route::Other, |channel_id| Route::EditMessage { channel_id })
                 }
-                ("POST", ["channels", _, "attachments"]) => Route::UploadSlots,
+                ("POST", ["channels", c, "attachments"]) => {
+                    id(c).map_or(Route::Other, |channel_id| Route::UploadSlots { channel_id })
+                }
                 ("PUT", ["channels", c, "messages", m, "reactions", emoji, "@me"]) => match (id(c), id(m)) {
                     (Some(channel_id), Some(message_id)) => {
                         Route::Reaction { channel_id, message_id, emoji: percent_decode(emoji) }
@@ -274,7 +278,7 @@ pub async fn handle(req: Request<Incoming>, host: String, app: Arc<App>) -> Resu
         Route::SendMessage { channel_id } | Route::EditMessage { channel_id } => {
             outgoing::rewrite(&app, &parts.headers, body_bytes, Some(channel_id))
         }
-        Route::UploadSlots => outgoing::rewrite_upload_slots(&app, body_bytes),
+        Route::UploadSlots { channel_id } => outgoing::rewrite_upload_slots(&app, body_bytes, channel_id),
         _ => body_bytes,
     };
 

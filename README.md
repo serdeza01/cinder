@@ -64,6 +64,7 @@ The old `!cinder …` text commands still work.
 - **In Discord**: `/cinder menu`.
 - **Settings page**: click **Settings…** in the cinder menu (or `/cinder settings`). Every mod and option, grouped by category, with a search box, and a search over the deleted and edited messages cinder kept. Changes apply right away.
 - **Cinder menu**: near the clock on Windows, in the menu bar on macOS, one submenu per category.
+- **Only in some servers or chats**: `/cinder menu` → **Turn mods off here only** turns a mod off in the server you are in (or in one channel or DM), and leaves it on everywhere else. It works for the mods that act on chats: the message logger, alerts, spoilers, message previews, DeArrow, silent typing and the mods that change what you send. The settings page lists these exceptions too.
 
 ### Forgetting the history
 

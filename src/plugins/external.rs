@@ -115,7 +115,12 @@ fn apply_branding(msg: &mut Value) -> (bool, Vec<String>) {
 /// A message with YouTube embeds: known brandings now, the others once
 /// DeArrow answered (the message is then sent again to Phoenix).
 pub fn dearrow(app: &Arc<App>, msg: &mut Value) -> bool {
-    if !app.cfg().mods.dearrow || !msg["embeds"].as_array().is_some_and(|e| !e.is_empty()) {
+    let here = crate::settings::scopes::config_here(
+        app,
+        crate::util::snowflake(&msg["channel_id"]),
+        crate::util::snowflake(&msg["guild_id"]),
+    );
+    if !here.mods.dearrow || !msg["embeds"].as_array().is_some_and(|e| !e.is_empty()) {
         return false;
     }
     let (changed, unknown) = apply_branding(msg);

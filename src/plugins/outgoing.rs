@@ -21,7 +21,8 @@ use crate::state::App;
 /// The JSON body of a message being sent or edited, changed by the mods that
 /// act on outgoing messages. Returned unchanged when no mod changes it.
 pub fn rewrite(app: &App, headers: &HeaderMap, body: Bytes, channel_id: Option<u64>) -> Bytes {
-    let cfg = app.cfg();
+    // Without the mods turned off in this chat or its server.
+    let cfg = crate::settings::scopes::config_here(app, channel_id, None);
     let content_type = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or_default();
     if content_type.starts_with("application/json") {
         let Ok(mut payload) = serde_json::from_slice::<Value>(&body) else { return body };
@@ -43,8 +44,8 @@ pub fn rewrite(app: &App, headers: &HeaderMap, body: Bytes, channel_id: Option<u
 
 /// The upload slots asked before sending files (`POST /channels/x/attachments`):
 /// their names are made anonymous too, so that nothing shows the real one.
-pub fn rewrite_upload_slots(app: &App, body: Bytes) -> Bytes {
-    if !app.cfg().mods.anonymise_files {
+pub fn rewrite_upload_slots(app: &App, body: Bytes, channel_id: u64) -> Bytes {
+    if !crate::settings::scopes::config_here(app, Some(channel_id), None).mods.anonymise_files {
         return body;
     }
     let Ok(mut payload) = serde_json::from_slice::<Value>(&body) else { return body };
@@ -580,7 +581,7 @@ mod tests {
         );
         let name = out["attachments"][0]["filename"].as_str().unwrap();
         assert!(name.ends_with(".JPG") && !name.contains("IMG"), "{name}");
-        let slots = rewrite_upload_slots(&app, Bytes::from(r#"{"files":[{"filename":"IMG_2041.JPG","id":"0"}]}"#));
+        let slots = rewrite_upload_slots(&app, Bytes::from(r#"{"files":[{"filename":"IMG_2041.JPG","id":"0"}]}"#), 1);
         let slots: Value = serde_json::from_slice(&slots).unwrap();
         assert_eq!(slots["files"][0]["filename"], name);
     }

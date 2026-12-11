@@ -29,7 +29,7 @@ const ANSI_GREY: &str = "\u{1b}[30m";
 
 /// Should this message be logged? (`msg` must contain the author.)
 pub fn should_log(app: &App, msg: &Value) -> bool {
-    let cfg = app.cfg();
+    let cfg = crate::settings::scopes::config_here(app, snowflake(&msg["channel_id"]), snowflake(&msg["guild_id"]));
     let cfg = &cfg.message_logger;
     if !cfg.enabled {
         return false;
@@ -159,7 +159,9 @@ fn keep_deleted(app: &App, id: u64, event: &Value) -> Result<Option<Value>> {
     let ghost = cfg.flag_ghost_pings && pings(&stored.json, app.self_id());
     if ghost {
         info!("👻 ghost ping kept (channel {})", stored.channel_id);
-        if app.cfg().mods.ghost_ping_alerts {
+        let here =
+            crate::settings::scopes::config_here(app, Some(stored.channel_id), snowflake(&stored.json["guild_id"]));
+        if here.mods.ghost_ping_alerts {
             let author = &stored.json["author"];
             let who = author["global_name"].as_str().or_else(|| author["username"].as_str()).unwrap_or("Someone");
             app.notify(
@@ -335,7 +337,7 @@ pub fn decorate(content: &str, history: &[String], deleted: bool, cfg: &MessageL
 /// `GET /channels/{id}/messages` response: logs the messages, decorates the
 /// edited ones and inserts the deleted ones back.
 pub fn patch_message_list(app: &App, channel_id: u64, query: Option<&str>, body: &[u8]) -> Result<Option<Vec<u8>>> {
-    let cfg = app.cfg();
+    let cfg = crate::settings::scopes::config_here(app, Some(channel_id), None);
     let cfg = &cfg.message_logger;
     if !cfg.enabled {
         return Ok(None);

@@ -101,6 +101,7 @@ pub struct Config {
     pub new_server: NewServerConfig,
     pub translate: TranslateConfig,
     pub narrator: NarratorConfig,
+    pub per_server: PerServerConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -666,6 +667,14 @@ impl Default for NarratorConfig {
     fn default() -> Self {
         Self { joins: true, leaves: true, moves: true }
     }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PerServerConfig {
+    /// Mods turned off in one server or chat only. One line each:
+    /// `server or chat id: mod, mod`, optionally followed by `# name`.
+    pub off: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

@@ -279,6 +279,7 @@ fn state(app: &App) -> Result<Value> {
         "stats": { "deleted": deleted, "edited": edited },
         "update": app.updates.status(),
         "safe_mode": app.safe.status(),
+        "scopable": crate::settings::scopes::SCOPABLE,
         "mods": mods,
         "categories": categories,
         "settings": *cfg,

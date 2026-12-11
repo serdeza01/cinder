@@ -2,6 +2,7 @@
 //! `!cinder on|off <mod>`, and how a change of settings is applied.
 
 pub mod catalog;
+pub mod scopes;
 pub mod web;
 
 pub use catalog::{Category, Mod};
