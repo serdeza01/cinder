@@ -5,6 +5,7 @@ All notable changes to cinder are listed here. The format follows [Keep a Change
 ## [Unreleased]
 
 ### Added
+- Releases list the SHA-256 of their files (`SHA256SUMS.txt`), and the release workflow can sign `cinder.exe` through SignPath Foundation once it is set up (see `docs/CODE_SIGNING.md`), so that SmartScreen and Smart App Control trust it.
 - cinder is now open source under the Apache License 2.0, with a NOTICE file crediting its creator.
 - Contribution rules: protected `main`, required review and CI, Conventional Commits PR titles (checked), issue templates, security policy, code of conduct, Dependabot.
 - CI on every pull request: format check, clippy (warnings as errors), tests and release build.

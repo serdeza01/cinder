@@ -11,16 +11,43 @@ jobs:
   windows:
     name: Windows build
     runs-on: windows-latest
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked
       - run: cargo build --release --locked
-      - uses: actions/upload-artifact@v4
+      - id: upload
+        uses: actions/upload-artifact@v4
         with:
           name: windows
           path: target/release/cinder.exe
+
+  # Code signing through SignPath Foundation (free for open-source projects),
+  # so that Windows SmartScreen and Smart App Control trust cinder.exe.
+  # Skipped until the SIGNPATH_ORGANIZATION_ID variable and the
+  # SIGNPATH_API_TOKEN secret are set: see docs/CODE_SIGNING.md.
+  sign-windows:
+    name: Sign the Windows build
+    needs: windows
+    if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: cinder
+          signing-policy-slug: release-signing
+          github-artifact-id: ${{ needs.windows.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-signed
+          path: signed/cinder.exe
 
   macos:
     name: macOS build (universal)
@@ -46,13 +73,28 @@ jobs:
 
   publish:
     name: Publish the release
-    needs: [windows, macos]
+    needs: [windows, sign-windows, macos]
+    # Runs when signing succeeded, or was skipped because it is not set up.
+    if: ${{ !cancelled() && needs.windows.result == 'success' && needs.macos.result == 'success' && needs.sign-windows.result != 'failure' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
+      - name: Pick the signed build when there is one
+        run: |
+          mkdir -p dist
+          if [ -f windows-signed/cinder.exe ]; then
+            cp windows-signed/cinder.exe dist/cinder.exe
+            echo "Windows build: signed"
+          else
+            cp windows/cinder.exe dist/cinder.exe
+            echo "Windows build: not signed"
+          fi
+          cp macos/cinder-macos.tar.gz dist/
+          (cd dist && sha256sum cinder.exe cinder-macos.tar.gz > SHA256SUMS.txt)
       - uses: softprops/action-gh-release@v2
         with:
           files: |
-            windows/cinder.exe
-            macos/cinder-macos.tar.gz
+            dist/cinder.exe
+            dist/cinder-macos.tar.gz
+            dist/SHA256SUMS.txt
           generate_release_notes: true
