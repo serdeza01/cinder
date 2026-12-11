@@ -12,12 +12,12 @@ jobs:
     name: Windows build
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked
       - run: cargo build --release --locked
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows
           path: target/release/cinder.exe
@@ -26,7 +26,7 @@ jobs:
     name: macOS build (universal)
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
@@ -39,7 +39,7 @@ jobs:
           mkdir -p dist
           lipo -create -output dist/cinder target/aarch64-apple-darwin/release/cinder target/x86_64-apple-darwin/release/cinder
           tar -czf cinder-macos.tar.gz -C dist cinder
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: macos
           path: cinder-macos.tar.gz
@@ -49,8 +49,8 @@ jobs:
     needs: [windows, macos]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
-      - uses: softprops/action-gh-release@v2
+      - uses: actions/download-artifact@v8
+      - uses: softprops/action-gh-release@v3
         with:
           files: |
             windows/cinder.exe
