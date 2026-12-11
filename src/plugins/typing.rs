@@ -43,6 +43,7 @@ pub fn on_typing_start(app: &Arc<App>, d: &Value) {
     if is_group {
         if first_in_channel {
             rename_group(app, channel, true);
+            app.health.acted("typing");
         }
     } else if new_typer {
         app.inject("PRESENCE_UPDATE", presence::presence_event(app, user));

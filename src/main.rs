@@ -13,6 +13,7 @@ mod codec;
 mod config;
 mod discord_api;
 mod gateway;
+mod health;
 mod http_hooks;
 mod install;
 mod journal;

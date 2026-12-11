@@ -51,6 +51,7 @@ pub fn patch_ready(app: &App, v: &mut Value) -> bool {
                 user.insert(key.into(), json!(flags | STAFF));
             }
             changed = true;
+            app.health.acted("experiments");
         }
     }
     if cfg.mods.show_hidden_channels {
@@ -128,6 +129,9 @@ pub fn reveal_channels(app: &App, guild: &mut Value) -> bool {
             channel["name"] = json!(format!("{LOCK}{name}"));
         }
         changed = true;
+    }
+    if changed {
+        app.health.acted("hidden-channels");
     }
     changed
 }

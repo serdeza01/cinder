@@ -94,6 +94,8 @@ pub struct App {
     pub upstream: Mutex<Option<UnboundedSender<Value>>>,
     /// Mods paused: traffic is relayed unchanged.
     pub safe: crate::safe_mode::SafeMode,
+    /// When each mod last did something, and the errors caught.
+    pub health: crate::health::Health,
 }
 
 fn random_token() -> String {
@@ -155,6 +157,7 @@ impl App {
             api_auth: Default::default(),
             upstream: Mutex::new(None),
             safe: crate::safe_mode::SafeMode::load(&paths_root),
+            health: crate::health::Health::load(&paths_root),
         }))
     }
 

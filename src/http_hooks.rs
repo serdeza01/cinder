@@ -235,18 +235,22 @@ pub async fn handle(req: Request<Incoming>, host: String, app: Arc<App>) -> Resu
 
     if let Route::UsrbgBanner(user) = route {
         return Ok(match external::usrbg_picture(user).await {
-            Ok((ct, bytes)) => Response::builder()
-                .status(StatusCode::OK)
-                .header(header::CONTENT_TYPE, ct)
-                .header(header::CONTENT_LENGTH, bytes.len())
-                .header(header::CACHE_CONTROL, "public, max-age=86400")
-                .body(full(bytes))?,
+            Ok((ct, bytes)) => {
+                app.health.acted("usrbg");
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header(header::CONTENT_TYPE, ct)
+                    .header(header::CONTENT_LENGTH, bytes.len())
+                    .header(header::CACHE_CONTROL, "public, max-age=86400")
+                    .body(full(bytes))?
+            }
             Err(_) => Response::builder().status(StatusCode::NOT_FOUND).body(empty())?,
         });
     }
 
     if let Route::Telemetry = route {
         if app.cfg().mods.no_track {
+            app.health.acted("no-track");
             return Ok(Response::builder().status(StatusCode::NO_CONTENT).body(empty())?);
         }
     }
@@ -314,6 +318,7 @@ pub async fn handle(req: Request<Incoming>, host: String, app: Arc<App>) -> Resu
 
     let sent = upstream_req.send().await;
     if let (Route::Attachment(key), true) = (&route, deleted_attachment) {
+        app.health.acted("attachments");
         return serve_deleted_attachment(&app, key, sent.ok()).await;
     }
     let upstream = match sent {
@@ -357,7 +362,11 @@ pub async fn handle(req: Request<Incoming>, host: String, app: Arc<App>) -> Resu
         Route::Promotions if rewrite && status.is_success() && !is_encoded(upstream.headers()) => {
             let headers = upstream.headers().clone();
             let bytes = upstream.bytes().await?;
-            bytes_response(status, &headers, empty_promotions(&bytes).map(Bytes::from).unwrap_or(bytes))
+            let emptied = empty_promotions(&bytes);
+            if emptied.is_some() {
+                app.health.acted("no-promotions");
+            }
+            bytes_response(status, &headers, emptied.map(Bytes::from).unwrap_or(bytes))
         }
         Route::CommandIndex if status.is_success() && !is_encoded(upstream.headers()) => {
             let headers = upstream.headers().clone();
@@ -399,8 +408,9 @@ pub async fn handle(req: Request<Incoming>, host: String, app: Arc<App>) -> Resu
                     .get(header::CONTENT_TYPE)
                     .and_then(|v| v.to_str().ok())
                     .unwrap_or("application/octet-stream");
-                if let Err(e) = app.attachments.store(key, ct, &bytes) {
-                    debug!("attachment cache: {e}");
+                match app.attachments.store(key, ct, &bytes) {
+                    Ok(()) => app.health.acted("attachments"),
+                    Err(e) => debug!("attachment cache: {e}"),
                 }
                 return bytes_response(status, &headers, bytes);
             }
@@ -544,6 +554,9 @@ fn cdn_query(app: &App, host: &str, path: &str, query: Option<String>) -> Option
     if cfg.mods.original_images && host == "media.discordapp.net" && path.starts_with("/attachments/") {
         pairs.retain(|(k, _)| k != "width" && k != "height");
         changed = pairs.len() != before;
+        if changed {
+            app.health.acted("original-images");
+        }
     }
     let animated_hash = path.rsplit('/').next().is_some_and(|file| file.starts_with("a_"));
     if cfg.mods.always_animate && animated_hash {
@@ -551,6 +564,7 @@ fn cdn_query(app: &App, host: &str, path: &str, query: Option<String>) -> Option
             if k == "animated" && v == "false" {
                 *v = "true".into();
                 changed = true;
+                app.health.acted("always-animate");
             }
         }
     }

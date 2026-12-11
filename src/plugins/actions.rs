@@ -142,7 +142,10 @@ pub fn on_event(app: &Arc<App>, t: &str, d: &Value) {
                 let app = app.clone();
                 tokio::spawn(async move {
                     match apply_new_server_settings(&app, id).await {
-                        Ok(()) => info!("settings applied to a server you joined"),
+                        Ok(()) => {
+                            app.health.acted("new-server");
+                            info!("settings applied to a server you joined")
+                        }
                         Err(e) => warn!("settings for the new server: {e:#}"),
                     }
                 });
@@ -196,6 +199,7 @@ fn on_voice(app: &App, d: &Value) {
         (true, false) if cfg.narrator.moves => format!("{who} moved away"),
         _ => return,
     };
+    app.health.acted("narrator");
     speak(&line);
 }
 

@@ -92,6 +92,7 @@ fn rewrite(app: &App, cfg: &Config, d: &mut Value) -> bool {
         d["status"] = json!(chosen.unwrap_or_else(|| "online".into()));
         d["afk"] = json!(false);
         d["since"] = json!(0);
+        app.health.acted("never-idle");
     }
     if cfg.mods.auto_dnd && playing && d["status"] == "online" {
         let status = match cfg.dnd.status.as_str() {
@@ -99,9 +100,11 @@ fn rewrite(app: &App, cfg: &Config, d: &mut Value) -> bool {
             _ => "dnd",
         };
         d["status"] = json!(status);
+        app.health.acted("auto-dnd");
     }
     if cfg.mods.hide_activity {
         let a = &cfg.activity;
+        let count = activities.len();
         activities.retain(|act| match act["type"].as_u64().unwrap_or(PLAYING) {
             CUSTOM_STATUS => true,
             PLAYING | COMPETING => !a.hide_games,
@@ -109,6 +112,9 @@ fn rewrite(app: &App, cfg: &Config, d: &mut Value) -> bool {
             STREAMING | WATCHING => !a.hide_other,
             _ => true,
         });
+        if activities.len() != count {
+            app.health.acted("hide-activity");
+        }
     }
     if cfg.mods.custom_rpc && !cfg.rpc.name.trim().is_empty() {
         let kind = match cfg.rpc.kind.as_str() {
@@ -129,6 +135,7 @@ fn rewrite(app: &App, cfg: &Config, d: &mut Value) -> bool {
         }
         activities.retain(|a| a["name"] != act["name"]);
         insert_after_custom_status(&mut activities, act);
+        app.health.acted("custom-activity");
     }
     if cfg.mods.music_presence {
         if let Some((title, artist)) = track {
@@ -136,6 +143,7 @@ fn rewrite(app: &App, cfg: &Config, d: &mut Value) -> bool {
             let act = json!({ "type": LISTENING, "name": service, "details": title, "state": format!("by {artist}"), "flags": 0 });
             activities.retain(|a| a["name"] != service);
             insert_after_custom_status(&mut activities, act);
+            app.health.acted("music");
         }
     }
     d["activities"] = Value::Array(activities);

@@ -193,6 +193,16 @@
       </div>
     </div>
 
+    <h2>Health</h2>
+    <div class="card">
+      <div class="row">
+        <div class="what"><div class="title">What the mods did</div>
+          <div class="desc" id="health-sum">When each mod that is on last did something. A mod that acts almost every day and stopped is flagged ⚠️: Discord may have changed.</div></div>
+        <button id="health-refresh">Refresh</button>
+      </div>
+      <div id="health-list"></div>
+    </div>
+
     <h2>Problems</h2>
     <div class="card">
       <div class="row">
@@ -438,6 +448,43 @@ $("import-file").addEventListener("change", async (e) => {
     state = await res.json(); render(); toast("Settings imported ✓");
   } catch (err) { toast("Not imported: " + err.message, true); }
 });
+// Health: when each mod last did something, flagged mods, errors caught.
+function ago(t) {
+  if (!t) return "never";
+  const s = Date.now() / 1000 - t;
+  if (s < 90) return "just now";
+  if (s < 3600) return Math.round(s / 60) + " min ago";
+  if (s < 86400) return Math.round(s / 3600) + " h ago";
+  return new Date(t * 1000).toLocaleDateString();
+}
+async function loadHealth() {
+  let h;
+  try { h = await api("GET", "health"); } catch (e) { $("health-list").replaceChildren(el("div", { class: "hist-empty" }, "Could not read: " + e.message)); return; }
+  const flagged = h.mods.filter(m => m.flag);
+  let sum = h.days_used ? `${h.days_used} day(s) of use recorded` : "Nothing recorded yet: come back after using Discord for a while";
+  if (h.discord) sum += ` · Discord ${h.discord}`;
+  sum += flagged.length ? ` · ⚠️ ${flagged.length} mod(s) may have stopped working.` : " · Nothing looks wrong.";
+  $("health-sum").textContent = sum;
+  const rows = [...flagged, ...h.mods.filter(m => !m.flag)].map(m => {
+    const meta = el("div", { class: "hist-meta" }, el("b", {}, m.name), " · last action " + ago(m.last) + " · today " + m.today);
+    if (m.days_on) meta.append(` · active ${m.days_active} of ${m.days_on} day(s)`);
+    const item = el("div", { class: "hist-item" }, meta);
+    if (m.flag) {
+      meta.append(el("span", { class: "badge del" }, "⚠️ stopped?"));
+      item.append(el("div", { class: "hist-old" }, m.flag === "update"
+        ? "It did nothing since Discord's last update. Discord may have changed something cinder relies on: copy a report below and open an issue."
+        : "It usually does something every day you use Discord, and did nothing on the last days."));
+    }
+    return item;
+  });
+  for (const p of h.problems) {
+    rows.push(el("div", { class: "hist-item" }, el("div", { class: "hist-meta" }, el("b", {}, "Errors in " + p.place),
+      ` · ${p.errors} since cinder started` + (p.crashes ? ` (${p.crashes} crash(es))` : "") + " · last " + ago(p.last))));
+  }
+  if (!rows.length) rows.push(el("div", { class: "hist-empty" }, "No mod is on."));
+  $("health-list").replaceChildren(...rows);
+}
+$("health-refresh").addEventListener("click", loadHealth);
 $("copy-report").addEventListener("click", async () => {
   let report;
   try { report = (await api("GET", "report")).text; } catch (e) { toast("Failed: " + e.message, true); return; }
@@ -502,7 +549,7 @@ $("hist-export").addEventListener("click", async () => {
 });
 // Changes made from the tray menu or with !cinder show up here too.
 document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
-load().then(() => searchHistory(false));
+load().then(() => { searchHistory(false); loadHealth(); });
 </script>
 </body>
 </html>

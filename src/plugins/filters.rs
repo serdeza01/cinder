@@ -91,7 +91,12 @@ fn rules_for(app: &App, msg: &Value) -> Option<Arc<Vec<Rule>>> {
 /// Should this message disappear?
 pub fn hides(app: &App, msg: &Value) -> bool {
     let Some(content) = msg["content"].as_str() else { return false };
-    rules_for(app, msg).is_some_and(|rules| rules.iter().any(|r| r.action == Action::Hide && r.find.is_match(content)))
+    let hide = rules_for(app, msg)
+        .is_some_and(|rules| rules.iter().any(|r| r.action == Action::Hide && r.find.is_match(content)));
+    if hide {
+        app.health.acted("filters");
+    }
+    hide
 }
 
 /// Applies the other rules to a message. `live`: a new message (notifications
@@ -124,12 +129,14 @@ pub fn apply(app: &App, msg: &mut Value, live: bool) -> bool {
         return false;
     }
     msg["content"] = json!(text);
+    app.health.acted("filters");
     true
 }
 
 fn notify(app: &App, msg: &Value, content: &str) {
     let who = msg["author"]["global_name"].as_str().or_else(|| msg["author"]["username"].as_str()).unwrap_or("Someone");
     app.notify("🔔 Message filter", &format!("{who}: {}", one_line(content, 120)));
+    app.health.acted("filters");
 }
 
 #[cfg(test)]

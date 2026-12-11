@@ -207,6 +207,7 @@ async fn route(req: Request<Incoming>, app: &Arc<App>) -> Result<Response<Body>>
         }
         (Method::GET, "api/log") => json_response(&json!({ "lines": crate::journal::recent() })),
         (Method::GET, "api/report") => json_response(&json!({ "text": report(app) })),
+        (Method::GET, "api/health") => json_response(&app.health.status(&app.cfg())),
         (Method::POST, "api/update/rollback") => {
             let app2 = app.clone();
             tokio::spawn(async move {
@@ -270,17 +271,14 @@ fn state(app: &App) -> Result<Value> {
 /// recent log lines (which never contain messages or tokens).
 fn report(app: &App) -> String {
     let cfg = app.cfg();
-    let phoenix = launcher::locate(&cfg.launcher)
-        .ok()
-        .and_then(|install| install.exe.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()))
-        .unwrap_or_else(|| "not found".into());
+    let phoenix = launcher::discord_version(&cfg.launcher).unwrap_or_else(|| "not found".into());
     let safe = match app.safe.status() {
         Some(r) => format!("on since {} ({})", r.since, r.reason),
         None => "off".into(),
     };
     let on: Vec<&str> = Mod::all().filter(|m| m.is_on(&cfg)).map(|m| m.id()).collect();
     let mut text = format!(
-        "cinder {} on {} ({})\nDiscord {} ({phoenix})\nSafe mode: {safe}\nMod crashes since start: {}\nMods on ({} of {}): {}\n\nRecent log:\n",
+        "cinder {} on {} ({})\nDiscord {} ({phoenix})\nSafe mode: {safe}\nMod crashes since start: {}\nMods on ({} of {}): {}\n",
         env!("CARGO_PKG_VERSION"),
         std::env::consts::OS,
         std::env::consts::ARCH,
@@ -290,6 +288,8 @@ fn report(app: &App) -> String {
         Mod::all().count(),
         on.join(", "),
     );
+    text.push_str(&app.health.report(&cfg));
+    text.push_str("\nRecent log:\n");
     let lines = crate::journal::recent();
     for line in &lines[lines.len().saturating_sub(200)..] {
         text.push_str(line);

@@ -64,6 +64,7 @@ pub fn on_create(app: &Arc<App>, d: &Value) -> Result<()> {
         return Ok(());
     }
     app.store.observe(d)?;
+    app.health.acted("logger");
 
     let cfg = app.cfg();
     let in_guild = d.get("guild_id").is_some_and(|g| !g.is_null());
@@ -111,6 +112,7 @@ pub fn on_update(app: &Arc<App>, d: &mut Value) -> Result<bool> {
     }
     let decorated = decorate(content, &history, false, cfg, d);
     d["content"] = Value::String(decorated);
+    app.health.acted("logger");
     Ok(true)
 }
 
@@ -168,6 +170,7 @@ fn keep_deleted(app: &App, id: u64, event: &Value) -> Result<Option<Value>> {
                 "👻 Ghost ping",
                 &format!("{who} mentioned you, then deleted the message. It stays visible in red."),
             );
+            app.health.acted("ghost-alerts");
         }
     }
     let mut msg = deleted_view(&stored, &history, cfg, ghost);
@@ -177,6 +180,7 @@ fn keep_deleted(app: &App, id: u64, event: &Value) -> Result<Option<Value>> {
     if let Some(guild) = event.get("guild_id").filter(|g| !g.is_null()) {
         msg["guild_id"] = guild.clone();
     }
+    app.health.acted("logger");
     Ok(Some(msg))
 }
 
@@ -397,6 +401,9 @@ pub fn patch_message_list(app: &App, channel_id: u64, query: Option<&str>, body:
         }
     }
 
+    if changed {
+        app.health.acted("logger");
+    }
     // Device icons after the authors' names (after logging, which stays clean).
     for m in msgs.iter_mut() {
         changed |= presence::decorate_message_author(app, m);
