@@ -27,7 +27,7 @@ pub fn identify(app: &App, text: &str) -> Option<String> {
     if v["op"] != 2 {
         return None;
     }
-    let versions = v["d"]["client_state"]["guild_versions"].as_object_mut()?;
+    let versions = v.pointer_mut("/d/client_state/guild_versions").and_then(Value::as_object_mut)?;
     if versions.is_empty() {
         return None;
     }
@@ -45,14 +45,16 @@ pub fn patch_ready(app: &App, v: &mut Value) -> bool {
     let cfg = app.cfg();
     let mut changed = false;
     if cfg.mods.experiments {
-        for key in ["flags", "public_flags"] {
-            let flags = v["d"]["user"][key].as_u64().unwrap_or(0);
-            v["d"]["user"][key] = json!(flags | STAFF);
+        if let Some(user) = v.pointer_mut("/d/user").and_then(Value::as_object_mut) {
+            for key in ["flags", "public_flags"] {
+                let flags = user.get(key).and_then(Value::as_u64).unwrap_or(0);
+                user.insert(key.into(), json!(flags | STAFF));
+            }
+            changed = true;
         }
-        changed = true;
     }
     if cfg.mods.show_hidden_channels {
-        for guild in v["d"]["guilds"].as_array_mut().into_iter().flatten() {
+        for guild in v.pointer_mut("/d/guilds").and_then(Value::as_array_mut).into_iter().flatten() {
             changed |= reveal_channels(app, guild);
         }
     }
@@ -104,11 +106,11 @@ pub fn reveal_channels(app: &App, guild: &mut Value) -> bool {
         return false;
     }
     let mut changed = false;
-    for channel in guild["channels"].as_array_mut().into_iter().flatten() {
+    for channel in guild.get_mut("channels").and_then(Value::as_array_mut).into_iter().flatten() {
         if can_view(channel, guild_id, me, &my_roles, base) {
             continue;
         }
-        if let Some(list) = channel["permission_overwrites"].as_array_mut() {
+        if let Some(list) = channel.get_mut("permission_overwrites").and_then(Value::as_array_mut) {
             for o in list.iter_mut() {
                 let deny = num(&o["deny"]);
                 if deny & VIEW_CHANNEL != 0 {

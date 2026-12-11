@@ -229,7 +229,7 @@ pub fn deleted_view(stored: &Stored, history: &[String], cfg: &MessageLoggerConf
         msg["edited_timestamp"] = Value::Null;
     }
     if cfg.tint_deleted_attachments {
-        if let Some(list) = msg["attachments"].as_array_mut() {
+        if let Some(list) = msg.get_mut("attachments").and_then(Value::as_array_mut) {
             for a in list {
                 for field in ["url", "proxy_url"] {
                     if let Some(u) = a[field].as_str() {

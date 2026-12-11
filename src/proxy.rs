@@ -162,7 +162,19 @@ async fn intercept(stream: Prefixed<TcpStream>, host: String, app: Arc<App>) -> 
             let result = if gateway::is_upgrade(&req) {
                 gateway::handle_upgrade(req, host.clone(), app).await
             } else {
-                http_hooks::handle(req, host.clone(), app).await
+                // A crashing mod fails this request only, and counts toward safe mode.
+                use futures_util::FutureExt;
+                match std::panic::AssertUnwindSafe(http_hooks::handle(req, host.clone(), app.clone()))
+                    .catch_unwind()
+                    .await
+                {
+                    Ok(result) => result,
+                    Err(_) => {
+                        app.clear_poison();
+                        app.safe.mod_crashed(&app, "a request to Discord");
+                        Err(anyhow::anyhow!("a mod crashed"))
+                    }
+                }
             };
             Ok::<_, Infallible>(result.unwrap_or_else(|e| {
                 warn!("{host}: {e:#}");

@@ -183,6 +183,9 @@ pub async fn handle(req: Request<Incoming>, host: String, app: Arc<App>) -> Resu
     let path = parts.uri.path().to_string();
     let query = parts.uri.query().map(str::to_string);
     let route = Route::classify(&host, &parts.method, &path, query.as_deref());
+    if app.safe.is_active() {
+        return relay_unchanged(parts, body, &host, &app, &route).await;
+    }
     if app.verbose {
         debug!(target: "cinder::http", "{} {host}{path}", parts.method);
     }
@@ -438,6 +441,49 @@ async fn serve_deleted_attachment(
         .header(header::CONTENT_LENGTH, bytes.len())
         .header(header::CACHE_CONTROL, "private, max-age=86400")
         .body(full(bytes))?)
+}
+
+/// Safe mode: the request goes to Discord as it is, and so does the answer.
+/// Only `!cinder` commands are held back: they would be sent as messages.
+async fn relay_unchanged(
+    parts: http::request::Parts,
+    body: Incoming,
+    host: &str,
+    app: &App,
+    route: &Route,
+) -> Result<Response<Body>> {
+    let body_bytes = body.collect().await?.to_bytes();
+    if let Route::SendMessage { .. } = route {
+        let content = serde_json::from_slice::<serde_json::Value>(&body_bytes)
+            .ok()
+            .and_then(|v| v["content"].as_str().map(str::to_string))
+            .unwrap_or_default();
+        if commands::is_command(&content) {
+            let answer = serde_json::json!({
+                "message": "cinder's mods are paused (safe mode). Turn them back on from the cinder icon near the clock.",
+                "code": 0,
+            });
+            return Ok(Response::builder()
+                .status(StatusCode::BAD_REQUEST)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(full(serde_json::to_vec(&answer)?))?);
+        }
+    }
+    let url = match parts.uri.query() {
+        Some(q) => format!("https://{host}{}?{q}", parts.uri.path()),
+        None => format!("https://{host}{}", parts.uri.path()),
+    };
+    let mut upstream_req = app.http.request(parts.method.clone(), &url);
+    for (name, value) in parts.headers.iter() {
+        if is_hop_by_hop(name) || name == header::HOST || name == header::CONTENT_LENGTH {
+            continue;
+        }
+        upstream_req = upstream_req.header(name, value);
+    }
+    if !(body_bytes.is_empty() && matches!(parts.method, Method::GET | Method::HEAD)) {
+        upstream_req = upstream_req.body(body_bytes);
+    }
+    passthrough(upstream_req.send().await?)
 }
 
 fn run_command(app: &Arc<App>, channel_id: u64, headers: &HeaderMap, body: &Bytes) -> Result<Option<Response<Body>>> {

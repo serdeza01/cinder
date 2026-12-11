@@ -72,7 +72,7 @@ pub async fn handle_upgrade(mut req: Request<Incoming>, host: String, app: Arc<A
     let params = query_params(req.uri().query());
     let compression = Compression::from_query(params.get("compress").map(String::as_str));
     let encoding = params.get("encoding").cloned().unwrap_or_else(|| "json".to_string());
-    let transparent = encoding != "json" || app.gateway_passthrough.load(Ordering::Relaxed);
+    let transparent = encoding != "json" || app.gateway_passthrough.load(Ordering::Relaxed) || app.safe.is_active();
     info!(
         "gateway: connecting to {host} (v={}, encoding={encoding}, compress={compression:?}){}",
         params.get("v").map(String::as_str).unwrap_or("?"),
@@ -245,6 +245,8 @@ where
         anyhow::Ok(())
     };
 
+    // When Discord finished loading (READY) on this connection.
+    let mut loaded_at: Option<std::time::Instant> = None;
     let (inject_tx, mut inject_rx) = tokio::sync::mpsc::unbounded_channel();
     let to_phoenix = async {
         let mut registered = false;
@@ -258,6 +260,7 @@ where
                                 client_tx.send(out).await?;
                             }
                             if pipeline.session_ready && !registered {
+                                loaded_at = Some(std::time::Instant::now());
                                 // This connection becomes the target of injected events.
                                 *app.injector.lock().unwrap() = Some(inject_tx.clone());
                                 *app.upstream.lock().unwrap() = Some(upstream_inject_tx.clone());
@@ -265,6 +268,12 @@ where
                             }
                         }
                         Message::Close(frame) => {
+                            // Discord could not read what it got (cinder may have changed it).
+                            if let Some(code) = frame.as_ref().map(|f| u16::from(f.code)) {
+                                if crate::safe_mode::is_refusal(code) {
+                                    app.safe.failed_load(app, &format!("Discord closed the gateway with code {code}"));
+                                }
+                            }
                             client_tx.send(Message::Close(frame)).await.ok();
                             break;
                         }
@@ -285,6 +294,9 @@ where
         r = to_discord => r,
         r = to_phoenix => r,
     };
+    if let Some(t) = loaded_at {
+        app.safe.session_ended(app, t.elapsed());
+    }
     // This connection is closed: nothing is injected into it anymore.
     let mut injector = app.injector.lock().unwrap();
     if injector.as_ref().is_some_and(|tx| tx.same_channel(&inject_tx)) {

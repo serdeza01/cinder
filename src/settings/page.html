@@ -75,6 +75,10 @@
   .hist-old { color: var(--faint); font-size: 13px; white-space: pre-wrap; margin-top: 2px; }
   .hist-empty { color: var(--faint); font-size: 13px; padding: 10px 16px; }
   .error-box { display: none; background: #f23f4318; border: 1px solid #f23f4355; color: #ffb3b5; padding: 14px 16px; border-radius: 10px; }
+  .card.safe { border-color: #f0b23277; background: #f0b23214; }
+  details > summary { cursor: pointer; padding: 12px 16px; color: var(--muted); font-size: 14px; border-top: 1px solid var(--line); }
+  pre.log { margin: 0; padding: 10px 16px 14px; max-height: 320px; overflow: auto; font: 12px/1.5 ui-monospace, Consolas, monospace; color: var(--muted); white-space: pre-wrap; word-break: break-word; }
+  a { color: var(--ember-2); }
 </style>
 </head>
 <body>
@@ -93,6 +97,13 @@
   </div>
 
   <div id="app" hidden>
+    <div class="card safe" id="safe" hidden>
+      <div class="row">
+        <div class="what"><div class="title">⏸️ Mods paused (safe mode)</div>
+          <div class="desc" id="safe-desc"></div></div>
+        <button id="safe-resume">Turn the mods back on</button>
+      </div>
+    </div>
     <input type="search" id="search" placeholder="Search mods…" autocomplete="off">
     <div id="mods"></div>
 
@@ -107,6 +118,11 @@
         <div class="what"><div class="title" id="autostart-title">Start cinder when I log in</div>
           <div class="desc">cinder waits in the background and opens Discord through itself.</div></div>
         <label class="switch"><input type="checkbox" id="autostart"><span class="slider"></span></label>
+      </div>
+      <div class="row" id="pause-row">
+        <div class="what"><div class="title">Pause all mods</div>
+          <div class="desc">Discord keeps working through cinder, without any change. Handy to check whether a problem comes from cinder.</div></div>
+        <button id="pause">Pause</button>
       </div>
     </div>
 
@@ -127,6 +143,11 @@
           <div class="desc">New versions are downloaded and checked in the background, then installed when Discord is closed or when your computer starts. Discord stays open and reconnects by itself.</div></div>
         <label class="switch"><input type="checkbox" data-path="updates.auto_install"><span class="slider"></span></label>
       </div>
+      <div class="row" id="upd-back-row" hidden>
+        <div class="what"><div class="title" id="upd-back-title">Go back to the earlier version</div>
+          <div class="desc">If this version causes problems. Automatic updates are turned off, so that the earlier version stays.</div></div>
+        <button id="upd-back">Go back</button>
+      </div>
     </div>
 
     <h2>History</h2>
@@ -138,6 +159,17 @@
       </div>
       <div class="row"><input type="search" id="hist-q" placeholder="Search the deleted and edited messages kept by cinder…" autocomplete="off"></div>
       <div id="hist"></div>
+    </div>
+
+    <h2>Problems</h2>
+    <div class="card">
+      <div class="row">
+        <div class="what"><div class="title">Something is not working?</div>
+          <div class="desc">Copy a report and paste it in a <a href="https://github.com/serdeza01/cinder/issues/new" target="_blank" rel="noopener noreferrer">GitHub issue</a>. It has cinder's version, which mods are on and the recent log: never your messages or your token.</div></div>
+        <button id="copy-report">Copy a report</button>
+      </div>
+      <details id="log-box"><summary>Recent log</summary><pre class="log" id="log"></pre></details>
+      <div class="actions"><button id="open-folder">Open cinder's folder</button></div>
     </div>
 
     <footer>Changes are saved and applied right away. ·
@@ -242,6 +274,7 @@ function render() {
   }
   for (const input of document.querySelectorAll("[data-path]")) input.checked = get(s.settings, input.dataset.path);
   renderUpdate(s.update, s.version, s.os);
+  renderSafe(s.safe_mode);
 }
 
 // What the Updates card says, and what its button does.
@@ -262,10 +295,33 @@ function renderUpdate(u, current, os) {
   button.hidden = !action;
   if (action) { button.textContent = action[0]; button.dataset.action = action[1]; }
   $("upd-auto-row").hidden = os !== "windows";
+  $("upd-back-row").hidden = !(u.can_install && u.previous && !busy);
+  if (u.previous) $("upd-back-title").textContent = `Go back to cinder ${u.previous}`;
   clearTimeout(renderUpdate.timer);
   if (busy) renderUpdate.timer = setTimeout(load, 1500);
 }
 
+
+// Safe mode: every mod paused, Discord relayed unchanged.
+function renderSafe(safe) {
+  $("safe").hidden = !safe;
+  $("pause-row").hidden = !!safe;
+  if (!safe) return;
+  const since = new Date(safe.since * 1000).toLocaleString();
+  $("safe-desc").textContent = safe.manual
+    ? `You paused the mods on ${since}. Discord works without cinder's changes.`
+    : `${safe.reason} cinder paused its mods on ${since}, so that Discord keeps working. Turn them back on to try again, or wait for the next version of cinder.`;
+  $("status").textContent = "Mods paused"; $("status").className = "pill off";
+}
+
+// After a restart of cinder (update, going back): waits for the other version to answer.
+async function waitForVersionChange(from) {
+  for (let i = 0; i < 40; i++) {
+    await new Promise((r) => setTimeout(r, 1500));
+    try { const next = await api("GET", "settings"); if (next.version !== from) { state = next; render(); toast(`Now running cinder ${next.version} ✓`); return; } } catch (_) {}
+  }
+  load();
+}
 
 async function put(settings) {
   try { state = await api("PUT", "settings", settings); render(); toast("Saved ✓"); }
@@ -307,12 +363,38 @@ $("upd-action").addEventListener("click", async (e) => {
     try { state = await api("POST", "update/install"); render(); toast("Installing… cinder restarts in a few seconds"); }
     catch (err) { toast("Failed: " + err.message, true); return; }
     // cinder restarts: wait for the new version to answer.
-    for (let i = 0; i < 40; i++) {
-      await new Promise((r) => setTimeout(r, 1500));
-      try { const next = await api("GET", "settings"); if (next.version !== from) { state = next; render(); toast(`Updated to cinder ${next.version} ✓`); return; } } catch (_) {}
-    }
-    load();
+    await waitForVersionChange(from);
   }
+});
+$("pause").addEventListener("click", async () => {
+  if (!confirm("Pause every mod?\n\nDiscord keeps working through cinder, without any change, until you turn the mods back on.")) return;
+  try { state = await api("POST", "safe-mode", { on: true }); render(); toast("Mods paused"); } catch (e) { toast("Failed: " + e.message, true); }
+});
+$("safe-resume").addEventListener("click", async () => {
+  try { state = await api("POST", "safe-mode", { on: false }); render(); toast("Mods are back on ✓"); } catch (e) { toast("Failed: " + e.message, true); return; }
+  if (confirm("The mods are back on.\n\nRestart Discord now, so that every mod works again?")) {
+    try { await api("POST", "restart-discord"); toast("Restarting Discord…"); } catch (e) { toast("Failed: " + e.message, true); }
+  }
+});
+$("upd-back").addEventListener("click", async () => {
+  const previous = state.update.previous;
+  if (!confirm(`Go back to cinder ${previous}?\n\nAutomatic updates will be turned off, so that cinder ${previous} stays. Discord stays open and reconnects by itself.`)) return;
+  const from = state.version;
+  try { state = await api("POST", "update/rollback"); render(); toast(`Going back to cinder ${previous}…`); } catch (e) { toast("Failed: " + e.message, true); return; }
+  await waitForVersionChange(from);
+});
+$("copy-report").addEventListener("click", async () => {
+  let report;
+  try { report = (await api("GET", "report")).text; } catch (e) { toast("Failed: " + e.message, true); return; }
+  try { await navigator.clipboard.writeText(report); toast("Report copied ✓ Paste it in a GitHub issue."); }
+  catch (_) { $("log-box").open = true; $("log").textContent = report; toast("Select the text below and copy it", true); }
+});
+$("log-box").addEventListener("toggle", async () => {
+  if (!$("log-box").open) return;
+  try { const r = await api("GET", "log"); $("log").textContent = r.lines.join("\n") || "Nothing logged yet."; } catch (e) { $("log").textContent = "Could not read the log: " + e.message; }
+});
+$("open-folder").addEventListener("click", async () => {
+  try { await api("POST", "open-folder"); } catch (e) { toast("Failed: " + e.message, true); }
 });
 $("restart").addEventListener("click", async () => {
   try { await api("POST", "restart-discord"); toast("Restarting Discord…"); } catch (e) { toast("Failed: " + e.message, true); }

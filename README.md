@@ -117,6 +117,14 @@ To install right away, use any of these:
 
 Versions before 0.4.0 do not update themselves: download the new `cinder.exe` once and run it.
 
+If a new version causes problems, the **Updates** section of the settings page can go back to the version you had before (on Windows, from 0.6.0 on). Automatic updates are then turned off, so that the earlier version stays.
+
+## When something goes wrong
+
+- **Safe mode.** If mods crash several times, or if Discord fails to load several times in a row, cinder pauses every mod and relays Discord's traffic unchanged, so that Discord keeps working. A notification says so. Turn the mods back on from the cinder icon or the settings page. Safe mode ends by itself when cinder is updated.
+- **Pause all mods** (cinder icon or settings page) does the same by hand: handy to check whether a problem comes from cinder.
+- **Problems** on the settings page shows the recent log and copies a report for a GitHub issue: cinder's and Phoenix's versions, which mods are on and the recent log. The log never holds your messages, your token or request headers.
+
 ## Uninstall
 
 Right-click the cinder icon → **Uninstall cinder…**. Your Discord shortcuts and startup settings are restored, the certificate is removed and Discord restarts without cinder. You can also choose to delete the messages and images cinder kept.

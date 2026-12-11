@@ -15,9 +15,11 @@ mod discord_api;
 mod gateway;
 mod http_hooks;
 mod install;
+mod journal;
 mod launcher;
 mod plugins;
 mod proxy;
+mod safe_mode;
 mod settings;
 mod state;
 mod store;
@@ -98,6 +100,7 @@ fn init_tracing(verbose: bool, log_file: Option<PathBuf>) {
     use tracing_subscriber::layer::SubscriberExt;
     use tracing_subscriber::util::SubscriberInitExt;
 
+    journal::init_time_zone();
     let default = if verbose { "cinder=debug,warn" } else { "cinder=info,warn" };
     let filter = EnvFilter::try_from_env("CINDER_LOG").unwrap_or_else(|_| EnvFilter::new(default));
     let file = log_file.and_then(|path| {
@@ -111,7 +114,9 @@ fn init_tracing(verbose: bool, log_file: Option<PathBuf>) {
         .with(filter)
         .with(tracing_subscriber::fmt::layer().with_target(false))
         .with(file_layer)
+        .with(journal::Layer)
         .init();
+    journal::log_crashes();
 }
 
 fn main() {

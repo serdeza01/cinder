@@ -62,6 +62,8 @@ pub fn ember_rgba(size: u32) -> Vec<u8> {
 struct Items {
     /// Check for updates, or install the new version.
     update: MenuItem,
+    /// Pause every mod (safe mode), or turn them back on.
+    pause: MenuItem,
     /// One check item per mod.
     mods: Vec<(Mod, CheckMenuItem)>,
     settings: MenuItem,
@@ -86,6 +88,7 @@ fn build_menu(app: &App) -> Result<(Menu, Items)> {
     let (update_text, update_enabled) = update::menu_label(&app.updates.status());
     let items = Items {
         update: MenuItem::new(update_text, update_enabled, None),
+        pause: MenuItem::new(pause_label(app), true, None),
         mods: Mod::all().map(|m| (m, CheckMenuItem::new(menu_text(m.label()), true, m.is_on(&cfg), None))).collect(),
         settings: MenuItem::new("Settings…", true, None),
         clear: MenuItem::new("Forget all deleted && edited messages", true, None),
@@ -105,6 +108,7 @@ fn build_menu(app: &App) -> Result<(Menu, Items)> {
     );
     menu.append(&title)?;
     menu.append(&items.update)?;
+    menu.append(&items.pause)?;
     menu.append(&PredefinedMenuItem::separator())?;
     // One submenu per category: there are too many mods for one menu.
     for category in Category::ALL {
@@ -145,8 +149,19 @@ fn sync(app: &App, items: &Items) {
     items.autostart.set_checked(install::autostart_enabled(cfg.launcher.channel));
 }
 
+fn pause_label(app: &App) -> &'static str {
+    if app.safe.is_active() {
+        "▶ Turn the mods back on (paused)"
+    } else {
+        "Pause all mods"
+    }
+}
+
 fn tooltip(app: &App) -> String {
     let mut text = format!("cinder — mods for {} (Phoenix)", app.cfg().launcher.channel.label());
+    if app.safe.is_active() {
+        text.push_str("\nMods paused (safe mode)");
+    }
     let status = app.updates.status();
     if let (true, Some(latest)) = (status.available, &status.latest) {
         text.push_str(&format!("\nUpdate available: cinder {latest}"));
@@ -169,11 +184,16 @@ fn sync_update(app: &App, items: &Items, tray: Option<&TrayIcon>) {
 struct Follower {
     seen: u64,
     seen_update: u64,
+    seen_safe: u64,
 }
 
 impl Follower {
     fn new(app: &App) -> Self {
-        Self { seen: app.cfg_version.load(Ordering::Relaxed), seen_update: app.updates.changes.load(Ordering::Relaxed) }
+        Self {
+            seen: app.cfg_version.load(Ordering::Relaxed),
+            seen_update: app.updates.changes.load(Ordering::Relaxed),
+            seen_safe: app.safe.changes.load(Ordering::Relaxed),
+        }
     }
 
     fn follow(&mut self, app: &App, items: &Items, tray: Option<&TrayIcon>) {
@@ -186,6 +206,14 @@ impl Follower {
         if now != self.seen_update {
             self.seen_update = now;
             sync_update(app, items, tray);
+        }
+        let now = app.safe.changes.load(Ordering::Relaxed);
+        if now != self.seen_safe {
+            self.seen_safe = now;
+            items.pause.set_text(pause_label(app));
+            if let Some(tray) = tray {
+                let _ = tray.set_tooltip(Some(tooltip(app)));
+            }
         }
         for (title, text) in app.take_notices() {
             show_notification(tray, &title, &text);
@@ -243,6 +271,16 @@ fn handle(app: &Arc<App>, rt: &Handle, items: &Items, event: &MenuEvent) -> Next
         info!("{} {}", m.id(), if on { "on" } else { "off" });
     } else if id == items.update.id() {
         update::start_from_menu(app, rt);
+    } else if id == items.pause.id() {
+        if app.safe.is_active() {
+            app.safe.leave();
+            app.notify(
+                "cinder's mods are back on",
+                "Restart Discord from the cinder menu so that every mod works again.",
+            );
+        } else {
+            app.safe.enter(app, "You paused the mods.", true);
+        }
     } else if id == items.settings.id() {
         web::open_page(app);
     } else if id == items.clear.id() {

@@ -150,6 +150,8 @@ pub struct Status {
     pub error: Option<String>,
     /// Does this cinder install updates by itself (Windows, installed copy)?
     pub can_install: bool,
+    /// Version kept from before the last update, that cinder can go back to.
+    pub previous: Option<String>,
 }
 
 pub struct Updater {
@@ -172,6 +174,7 @@ impl Updater {
                 checked_at: None,
                 error: None,
                 can_install: can_install(),
+                previous: None,
             }),
             release: Mutex::new(None),
             changes: AtomicU64::new(0),
@@ -180,7 +183,11 @@ impl Updater {
     }
 
     pub fn status(&self) -> Status {
-        self.status.lock().unwrap().clone()
+        let mut status = self.status.lock().unwrap().clone();
+        if status.can_install {
+            status.previous = previous_version().map(|v| v.to_string());
+        }
+        status
     }
 
     fn set(&self, change: impl FnOnce(&mut Status)) {
@@ -438,6 +445,40 @@ fn swap(installed: &Path, staged: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The version replaced by the last update, kept to go back to it.
+const PREVIOUS_EXE: &str = "cinder-previous.exe";
+/// Which version `cinder-previous.exe` is.
+const PREVIOUS_FILE: &str = "previous-version.txt";
+
+/// The kept earlier version in `dir`, if it is older than this cinder.
+fn previous_in(dir: &Path) -> Option<Version> {
+    if !dir.join(PREVIOUS_EXE).exists() {
+        return None;
+    }
+    let version = Version::parse(&std::fs::read_to_string(dir.join(PREVIOUS_FILE)).ok()?)?;
+    (version < Version::current()).then_some(version)
+}
+
+/// The earlier version cinder can go back to, if one is kept.
+pub fn previous_version() -> Option<Version> {
+    previous_in(&install_dir()?)
+}
+
+/// Right after an update: keeps the replaced executable (`cinder.old.exe`)
+/// as `cinder-previous.exe`, instead of deleting it.
+fn keep_previous(dir: &Path, from: Version) {
+    let old = dir.join("cinder.old.exe");
+    if !old.exists() {
+        return;
+    }
+    let previous = dir.join(PREVIOUS_EXE);
+    let _ = std::fs::remove_file(&previous);
+    if std::fs::rename(&old, &previous).is_ok() {
+        let _ = std::fs::write(dir.join(PREVIOUS_FILE), from.to_string());
+        info!("cinder {from} kept, to go back to it if needed");
+    }
+}
+
 /// Written next to the executable by an update, read by the new version
 /// (which then says it was updated).
 const UPDATED_FILE: &str = "updated.json";
@@ -459,6 +500,7 @@ fn apply(
     staged: &Path,
     version: Version,
     how: Handover,
+    say_updated: bool,
 ) -> Result<()> {
     use crate::config::{Config, Paths, ReleaseChannel};
     use crate::{install, proxy};
@@ -490,8 +532,10 @@ fn apply(
 
     swap(&installed, staged)?;
     install::record_version(&channels, &version.to_string());
-    let note = serde_json::json!({ "version": version.to_string(), "from": env!("CARGO_PKG_VERSION") });
-    let _ = std::fs::write(dir.join(UPDATED_FILE), note.to_string());
+    if say_updated {
+        let note = serde_json::json!({ "version": version.to_string(), "from": env!("CARGO_PKG_VERSION") });
+        let _ = std::fs::write(dir.join(UPDATED_FILE), note.to_string());
+    }
 
     let start = |args: Vec<String>| {
         if let Err(e) = std::process::Command::new(&installed).args(&args).spawn() {
@@ -530,7 +574,7 @@ pub fn install_at_start(cfg: &crate::config::Config) -> bool {
         }
         let Some((version, staged)) = install_dir().and_then(|dir| find_staged(&dir)) else { return false };
         let args: Vec<String> = std::env::args().skip(1).filter(|a| a != "--wait-port").collect();
-        match apply(cfg.launcher.channel, cfg.proxy.port, &staged, version, Handover::Starting(args)) {
+        match apply(cfg.launcher.channel, cfg.proxy.port, &staged, version, Handover::Starting(args), true) {
             Ok(()) => return true,
             Err(e) => warn!("installing cinder {version}: {e:#}"),
         }
@@ -619,7 +663,7 @@ pub async fn install_now(app: &Arc<App>) -> Result<()> {
         {
             let cfg = app.cfg();
             let (me, port, version) = (cfg.launcher.channel, cfg.proxy.port, release.version);
-            tokio::task::spawn_blocking(move || apply(me, port, &staged, version, Handover::Running)).await??;
+            tokio::task::spawn_blocking(move || apply(me, port, &staged, version, Handover::Running, true)).await??;
         }
         #[cfg(not(windows))]
         let _ = staged;
@@ -637,6 +681,38 @@ pub async fn install_now(app: &Arc<App>) -> Result<()> {
             Err(e)
         }
     }
+}
+
+/// Goes back to the version kept from before the last update. Automatic
+/// updates are turned off first, or the older version would install the newer
+/// one again. On success this cinder quits and the older version takes over.
+pub async fn go_back(app: &Arc<App>) -> Result<()> {
+    if !app.updates.status().can_install {
+        bail!("this cinder cannot replace itself");
+    }
+    let dir = install_dir().context("cinder is not installed")?;
+    let version = previous_in(&dir).context("no earlier version is kept")?;
+    let _busy = app.updates.busy.lock().await;
+    let previous = dir.join(PREVIOUS_EXE);
+    check_runs(&previous, version).await?;
+    app.update_cfg(|c| c.updates.auto_install = false);
+    info!("going back to cinder {version} (automatic updates turned off)");
+    app.updates.set(|s| s.phase = Phase::Installing);
+    #[cfg(windows)]
+    {
+        let cfg = app.cfg();
+        let (me, port) = (cfg.launcher.channel, cfg.proxy.port);
+        let result =
+            tokio::task::spawn_blocking(move || apply(me, port, &previous, version, Handover::Running, false)).await?;
+        if let Err(e) = result {
+            app.updates.settle();
+            return Err(e);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = previous;
+    app.request_quit();
+    Ok(())
 }
 
 /// Channels (Stable, PTB, Canary) installed with the same executable as this cinder.
@@ -690,7 +766,11 @@ fn after_start(app: &App) {
     let note = dir.join(UPDATED_FILE);
     if let Ok(text) = std::fs::read_to_string(&note) {
         let value: Value = serde_json::from_str(&text).unwrap_or_default();
-        if value["version"].as_str() == Some(env!("CARGO_PKG_VERSION")) && is_primary(app) {
+        let just_updated = value["version"].as_str() == Some(env!("CARGO_PKG_VERSION"));
+        if let Some(from) = value["from"].as_str().and_then(Version::parse).filter(|_| just_updated) {
+            keep_previous(&dir, from);
+        }
+        if just_updated && is_primary(app) {
             let _ = std::fs::remove_file(&note);
             info!("updated from {} to {}", value["from"].as_str().unwrap_or("?"), env!("CARGO_PKG_VERSION"));
             app.notify(
@@ -889,6 +969,24 @@ mod tests {
         // A failed swap puts the installed executable back.
         assert!(swap(&installed, &dir.join("missing.exe")).is_err());
         assert_eq!(std::fs::read_to_string(&installed).unwrap(), "new");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn keeps_the_replaced_version_to_go_back_to() {
+        let dir = temp_dir("previous");
+        assert_eq!(previous_in(&dir), None);
+        std::fs::write(dir.join("cinder.old.exe"), "old").unwrap();
+        keep_previous(&dir, Version(0, 0, 1));
+        assert!(!dir.join("cinder.old.exe").exists());
+        assert_eq!(std::fs::read_to_string(dir.join(PREVIOUS_EXE)).unwrap(), "old");
+        assert_eq!(previous_in(&dir), Some(Version(0, 0, 1)));
+        // Never offered when it is not older than this cinder.
+        std::fs::write(dir.join(PREVIOUS_FILE), "999.0.0").unwrap();
+        assert_eq!(previous_in(&dir), None);
+        // Nothing to keep: the earlier one stays.
+        keep_previous(&dir, Version(0, 0, 2));
+        assert_eq!(std::fs::read_to_string(dir.join(PREVIOUS_EXE)).unwrap(), "old");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

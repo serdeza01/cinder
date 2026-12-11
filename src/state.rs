@@ -92,6 +92,8 @@ pub struct App {
     pub api_auth: crate::discord_api::Auth,
     /// Channel to send our own payloads to Discord on the gateway.
     pub upstream: Mutex<Option<UnboundedSender<Value>>>,
+    /// Mods paused: traffic is relayed unchanged.
+    pub safe: crate::safe_mode::SafeMode,
 }
 
 fn random_token() -> String {
@@ -122,6 +124,7 @@ impl App {
             .connect_timeout(Duration::from_secs(15))
             .build()?;
 
+        let paths_root = paths.root.clone();
         let mut roots = rustls::RootCertStore::empty();
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
         let mut tls = rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth();
@@ -151,6 +154,7 @@ impl App {
             quit: AtomicBool::new(false),
             api_auth: Default::default(),
             upstream: Mutex::new(None),
+            safe: crate::safe_mode::SafeMode::load(&paths_root),
         }))
     }
 
@@ -224,9 +228,25 @@ impl App {
     /// Sends an event to Phoenix as if it came from Discord.
     /// Dropped when no gateway connection is ready.
     pub fn inject(&self, t: &str, d: Value) {
+        if self.safe.is_active() {
+            return;
+        }
         if let Some(tx) = self.injector.lock().unwrap().as_ref() {
             let _ = tx.send((t.to_string(), d));
         }
+    }
+
+    /// After a crash caught by safe mode: locks the crashed code held work again.
+    pub fn clear_poison(&self) {
+        self.cfg.clear_poison();
+        self.session.clear_poison();
+        self.injector.clear_poison();
+        self.notices.clear_poison();
+        self.upstream.clear_poison();
+        self.store.clear_poison();
+        self.attachments.clear_poison();
+        self.api_auth.clear_poison();
+        crate::plugins::clear_poison();
     }
 
     pub fn self_id(&self) -> Option<u64> {

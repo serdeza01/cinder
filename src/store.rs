@@ -67,6 +67,11 @@ pub struct Store {
 }
 
 impl Store {
+    /// After a crash (safe mode): the database lock works again.
+    pub fn clear_poison(&self) {
+        self.conn.clear_poison();
+    }
+
     pub fn open(path: &Path) -> Result<Self> {
         Self::init(Connection::open(path)?)
     }

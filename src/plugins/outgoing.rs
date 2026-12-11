@@ -25,6 +25,9 @@ pub fn rewrite(app: &App, headers: &HeaderMap, body: Bytes, channel_id: Option<u
     let content_type = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or_default();
     if content_type.starts_with("application/json") {
         let Ok(mut payload) = serde_json::from_slice::<Value>(&body) else { return body };
+        if !payload.is_object() {
+            return body;
+        }
         if !transform(app, &cfg, channel_id, &mut payload) {
             return body;
         }
@@ -45,8 +48,11 @@ pub fn rewrite_upload_slots(app: &App, body: Bytes) -> Bytes {
         return body;
     }
     let Ok(mut payload) = serde_json::from_slice::<Value>(&body) else { return body };
+    if !payload.is_object() {
+        return body;
+    }
     let mut changed = false;
-    for file in payload["files"].as_array_mut().into_iter().flatten() {
+    for file in payload.get_mut("files").and_then(Value::as_array_mut).into_iter().flatten() {
         if let Some(name) = file["filename"].as_str() {
             file["filename"] = json!(anonymous_name(app, name));
             changed = true;
@@ -66,7 +72,8 @@ pub fn wants_ready_patch(app: &App) -> bool {
 
 /// Fake Nitro's emoji picker: Phoenix is told you have Nitro.
 pub fn patch_ready(v: &mut Value) -> bool {
-    v["d"]["user"]["premium_type"] = json!(2);
+    let Some(user) = v.pointer_mut("/d/user").and_then(Value::as_object_mut) else { return false };
+    user.insert("premium_type".into(), json!(2));
     true
 }
 
@@ -93,7 +100,7 @@ fn transform(app: &App, cfg: &Config, channel_id: Option<u64>, payload: &mut Val
         changed |= stickers_as_images(app, channel_id, payload);
     }
     if cfg.mods.anonymise_files {
-        for file in payload["attachments"].as_array_mut().into_iter().flatten() {
+        for file in payload.get_mut("attachments").and_then(Value::as_array_mut).into_iter().flatten() {
             if let Some(name) = file["filename"].as_str() {
                 file["filename"] = json!(anonymous_name(app, name));
                 changed = true;
@@ -224,10 +231,16 @@ enum Rule {
 }
 
 /// Rules from the settings, compiled once for as long as they don't change.
+type CompiledRules = (Vec<String>, std::sync::Arc<Vec<Rule>>);
+static RULES_CACHE: Mutex<Option<CompiledRules>> = Mutex::new(None);
+
+/// After a crash (safe mode): a lock the crashed code held works again.
+pub fn clear_poison() {
+    RULES_CACHE.clear_poison();
+}
+
 fn compiled_rules(lines: &[String]) -> std::sync::Arc<Vec<Rule>> {
-    type Compiled = (Vec<String>, std::sync::Arc<Vec<Rule>>);
-    static CACHE: Mutex<Option<Compiled>> = Mutex::new(None);
-    let mut cache = CACHE.lock().unwrap();
+    let mut cache = RULES_CACHE.lock().unwrap();
     if let Some((key, rules)) = cache.as_ref() {
         if key == lines {
             return rules.clone();

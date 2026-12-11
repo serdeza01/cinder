@@ -59,6 +59,11 @@ impl AttachmentCache {
         Self { dir, cfg: std::sync::RwLock::new(cfg) }
     }
 
+    /// After a crash (safe mode): the lock works again.
+    pub fn clear_poison(&self) {
+        self.cfg.clear_poison();
+    }
+
     /// Applies a config change made from the tray menu.
     pub fn set_config(&self, cfg: AttachmentsConfig) {
         *self.cfg.write().unwrap() = cfg;
