@@ -1,0 +1,15 @@
+cinder
+Copyright 2026 serdeza (https://github.com/serdeza01)
+
+cinder was created by serdeza and is developed in the open at
+https://github.com/serdeza01/cinder
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+If you redistribute cinder, or a work derived from it, you must keep this
+NOTICE file (or its content) with it, as required by section 4(d) of the
+license, and state the changes you made.
+
+cinder was built with Claude Code, Anthropic's AI coding agent.
+Its mods are modeled on the behavior of Vencord's plugins
+(https://github.com/Vendicated/Vencord); cinder contains no Vencord code.
+cinder is not affiliated with Discord Inc. or with Vencord.
