@@ -11,8 +11,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use rcgen::{
-    BasicConstraints, Certificate, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose,
-    GeneralSubtree, IsCa, KeyPair, KeyUsagePurpose, NameConstraints, SerialNumber,
+    BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, GeneralSubtree, IsCa,
+    Issuer, KeyPair, KeyUsagePurpose, NameConstraints, SerialNumber,
 };
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use tracing::info;
@@ -25,8 +25,8 @@ pub const CA_COMMON_NAME: &str = "Cinder Local CA (Discord domains only)";
 pub const PERMITTED_DOMAINS: &[&str] = &["discord.com", "discord.gg", "discordapp.com", "discordapp.net"];
 
 pub struct Ca {
-    issuer: Certificate,
-    key: KeyPair,
+    /// CA name and key, used to sign the certificates of Discord domains.
+    issuer: Issuer<'static, KeyPair>,
     der: Vec<u8>,
     configs: Mutex<HashMap<String, Arc<rustls::ServerConfig>>>,
 }
@@ -82,10 +82,9 @@ impl Ca {
             let key_pem = std::fs::read_to_string(&key_path).context("reading the CA key")?;
             let key = KeyPair::from_pem(&key_pem).context("invalid CA key")?;
             // Same name and same key as the installed CA: certificates signed
-            // with this rebuilt issuer are valid for the CA on disk.
-            let issuer = ca_params().self_signed(&key)?;
+            // by this issuer are valid for the CA on disk.
             let der = std::fs::read(&cer_path).context("reading the CA certificate")?;
-            return Ok(Self::new(issuer, key, der));
+            return Ok(Self::new(Issuer::new(ca_params(), key), der));
         }
 
         info!("creating a new local certificate authority");
@@ -97,11 +96,11 @@ impl Ca {
         std::fs::write(&key_path, key.serialize_pem())?;
         std::fs::write(&cer_path, cert.der().as_ref())?;
         let der = cert.der().to_vec();
-        Ok(Self::new(cert, key, der))
+        Ok(Self::new(Issuer::new(params, key), der))
     }
 
-    fn new(issuer: Certificate, key: KeyPair, der: Vec<u8>) -> Self {
-        Self { issuer, key, der, configs: Mutex::new(HashMap::new()) }
+    fn new(issuer: Issuer<'static, KeyPair>, der: Vec<u8>) -> Self {
+        Self { issuer, der, configs: Mutex::new(HashMap::new()) }
     }
 
     /// SHA-1 thumbprint (as used by the Windows certificate store).
@@ -137,7 +136,7 @@ impl Ca {
         params.not_after = now + time::Duration::days(300);
 
         let leaf_key = KeyPair::generate()?;
-        let cert = params.signed_by(&leaf_key, &self.issuer, &self.key)?;
+        let cert = params.signed_by(&leaf_key, &self.issuer)?;
         let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf_key.serialize_der()));
         Ok((vec![cert.der().clone()], key))
     }

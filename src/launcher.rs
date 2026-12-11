@@ -283,8 +283,8 @@ mod platform {
     /// Ids of the processes named `name`, without reading their paths and
     /// command lines.
     pub fn pids_named(name: &std::ffi::OsStr) -> Vec<u32> {
-        let mut sys = System::new();
-        sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::new());
+        let Ok(mut sys) = System::new() else { return Vec::new() };
+        sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
         sys.processes().iter().filter(|(_, p)| p.name() == name).map(|(pid, _)| pid.as_u32()).collect()
     }
 
@@ -324,10 +324,11 @@ struct Processes {
 }
 
 impl Processes {
-    fn new() -> Self {
-        let kind = ProcessRefreshKind::new().with_exe(UpdateKind::OnlyIfNotSet).with_cmd(UpdateKind::OnlyIfNotSet);
-        let sys = System::new_with_specifics(RefreshKind::new().with_processes(kind));
-        Self { sys, kind }
+    fn new() -> Result<Self> {
+        let kind = ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet).with_cmd(UpdateKind::OnlyIfNotSet);
+        let sys = System::new_with_specifics(RefreshKind::nothing().with_processes(kind))
+            .map_err(|e| anyhow::anyhow!("cannot list processes: {e}"))?;
+        Ok(Self { sys, kind })
     }
 
     fn phoenix(&mut self, install: &PhoenixInstall) -> Vec<PhoenixProcess> {
@@ -387,14 +388,14 @@ struct Watch {
 const FULL_SCAN_EVERY: Duration = Duration::from_secs(if cfg!(windows) { 10 } else { 2 });
 
 impl Watch {
-    fn new() -> Self {
-        Self {
-            procs: Processes::new(),
+    fn new() -> Result<Self> {
+        Ok(Self {
+            procs: Processes::new()?,
             verdicts: HashMap::new(),
             flag: String::new(),
             last_full_scan: None,
             window_owners: HashMap::new(),
-        }
+        })
     }
 
     /// Forgets what was seen, after Phoenix was restarted.
@@ -471,7 +472,7 @@ pub fn launch(cfg: &LauncherConfig, port: u16, extra_args: &[&str]) -> Result<()
 pub fn ensure_running(app: &App, extra_args: &[&str]) -> Result<()> {
     let cfg = app.cfg();
     let install = locate(&cfg.launcher)?;
-    let mut procs = Processes::new();
+    let mut procs = Processes::new()?;
     let flag = proxy_flag(cfg.proxy.port);
     if procs.phoenix(&install).iter().any(|p| p.main && !p.cmd.contains(&flag)) {
         let n = procs.kill(&install);
@@ -486,7 +487,7 @@ pub fn ensure_running(app: &App, extra_args: &[&str]) -> Result<()> {
 pub fn restart_without_cinder(app: &App) -> Result<()> {
     let cfg = app.cfg();
     let install = locate(&cfg.launcher)?;
-    let mut procs = Processes::new();
+    let mut procs = Processes::new()?;
     let flag = proxy_flag(cfg.proxy.port);
     if !procs.phoenix(&install).iter().any(|p| p.main && p.cmd.contains(&flag)) {
         return Ok(());
@@ -505,7 +506,13 @@ pub fn spawn_watchdog(app: Arc<App>) {
     std::thread::Builder::new()
         .name("cinder-watchdog".into())
         .spawn(move || {
-            let mut watch = Watch::new();
+            let mut watch = match Watch::new() {
+                Ok(watch) => watch,
+                Err(e) => {
+                    warn!("watchdog disabled: {e:#}");
+                    return;
+                }
+            };
             let mut last_restart: Option<Instant> = None;
             loop {
                 std::thread::sleep(Duration::from_secs(1));
@@ -585,11 +592,11 @@ mod bench {
             exe: PathBuf::from(if cfg!(windows) { "/nowhere/Discord.exe" } else { "/nowhere/Discord" }),
         });
         let flag = proxy_flag(47815);
-        let mut procs = Processes::new();
+        let mut procs = Processes::new().unwrap();
         let full = per_call(|| {
             procs.phoenix(&install);
         });
-        let mut watch = Watch::new();
+        let mut watch = Watch::new().unwrap();
         let cached = per_call(|| {
             watch.detached(&install, &flag);
         });
