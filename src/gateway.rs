@@ -163,12 +163,12 @@ impl Pipeline {
         if self.transparent {
             return Ok(vec![msg]);
         }
-        let data = match &msg {
-            Message::Text(t) => t.as_bytes().to_vec(),
-            Message::Binary(b) => b.clone(),
+        let data: &[u8] = match &msg {
+            Message::Text(t) => t.as_bytes(),
+            Message::Binary(b) => b,
             _ => return Ok(vec![msg]),
         };
-        let payload = match self.inflate.push(&data) {
+        let payload = match self.inflate.push(data) {
             Ok(Some(p)) => p,
             Ok(None) => return Ok(Vec::new()),
             Err(e) if !self.sent_any => {
