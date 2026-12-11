@@ -49,7 +49,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
 Installed copies update themselves from the latest release (`src/update.rs`), so:
 
 - keep the asset names `cinder.exe` and `SHA256SUMS.txt`;
-- publish a build you are not sure of as a *pre-release*, which cinder ignores;
+- publish a build you are not sure of as a *beta*: bump `Cargo.toml` to `x.y.z-beta.n` (or `-alpha.n`, `-rc.n`) and tag `vx.y.z-beta.n`, exactly the same version. The `Release` workflow marks tags with a `-` as pre-releases, which only reach people who turned on **Get beta versions**;
 - keep the hidden `resume` command and `--wait-port` flag working: an older cinder starts the new one with them.
 
 ## Development

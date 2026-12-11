@@ -177,6 +177,22 @@ async fn route(req: Request<Incoming>, app: &Arc<App>) -> Result<Response<Body>>
             }
             json_response(&state(app)?)
         }
+        (Method::GET, "api/export") => Ok(Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "application/toml; charset=utf-8")
+            .header(header::CACHE_CONTROL, "no-store")
+            .body(full(app.cfg().file_text()?))?),
+        (Method::POST, "api/import") => {
+            let body = read_body(req).await?;
+            match Config::from_exported(&String::from_utf8_lossy(&body)) {
+                Ok(cfg) => {
+                    settings::replace(app, cfg);
+                    info!("settings imported from a file");
+                    json_response(&state(app)?)
+                }
+                Err(e) => Ok(text(StatusCode::BAD_REQUEST, &format!("{e:#}"))),
+            }
+        }
         (Method::GET, "api/log") => json_response(&json!({ "lines": crate::journal::recent() })),
         (Method::GET, "api/report") => json_response(&json!({ "text": report(app) })),
         (Method::POST, "api/update/rollback") => {

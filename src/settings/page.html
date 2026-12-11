@@ -119,6 +119,11 @@
           <div class="desc">cinder waits in the background and opens Discord through itself.</div></div>
         <label class="switch"><input type="checkbox" id="autostart"><span class="slider"></span></label>
       </div>
+      <div class="row">
+        <div class="what"><div class="title">Message after an update</div>
+          <div class="desc">After installing or updating cinder, a short message from cinder in the first chat you open: what's new and how to open the panel. Only you see it.</div></div>
+        <label class="switch"><input type="checkbox" data-path="general.welcome_messages"><span class="slider"></span></label>
+      </div>
       <div class="row" id="pause-row">
         <div class="what"><div class="title">Pause all mods</div>
           <div class="desc">Discord keeps working through cinder, without any change. Handy to check whether a problem comes from cinder.</div></div>
@@ -143,6 +148,11 @@
           <div class="desc">New versions are downloaded and checked in the background, then installed when Discord is closed or when your computer starts. Discord stays open and reconnects by itself.</div></div>
         <label class="switch"><input type="checkbox" data-path="updates.auto_install"><span class="slider"></span></label>
       </div>
+      <div class="row">
+        <div class="what"><div class="title">Get beta versions</div>
+          <div class="desc">Try new versions before everyone. They may have more bugs: safe mode and going back are there if needed.</div></div>
+        <label class="switch"><input type="checkbox" data-path="updates.beta"><span class="slider"></span></label>
+      </div>
       <div class="row" id="upd-back-row" hidden>
         <div class="what"><div class="title" id="upd-back-title">Go back to the earlier version</div>
           <div class="desc">If this version causes problems. Automatic updates are turned off, so that the earlier version stays.</div></div>
@@ -159,6 +169,17 @@
       </div>
       <div class="row"><input type="search" id="hist-q" placeholder="Search the deleted and edited messages kept by cinder…" autocomplete="off"></div>
       <div id="hist"></div>
+    </div>
+
+    <h2>Backup</h2>
+    <div class="card">
+      <div class="row">
+        <div class="what"><div class="title">Your settings</div>
+          <div class="desc">Save every setting to a file, to keep it or to use it on another computer. The file also holds your local nicknames, tags and keywords.</div></div>
+        <button id="export">Export…</button>
+        <button id="import">Import…</button>
+        <input type="file" id="import-file" accept=".toml,text/plain" hidden>
+      </div>
     </div>
 
     <h2>Problems</h2>
@@ -382,6 +403,26 @@ $("upd-back").addEventListener("click", async () => {
   const from = state.version;
   try { state = await api("POST", "update/rollback"); render(); toast(`Going back to cinder ${previous}…`); } catch (e) { toast("Failed: " + e.message, true); return; }
   await waitForVersionChange(from);
+});
+$("export").addEventListener("click", async () => {
+  try {
+    const res = await fetch("/__cinder/api/export", { headers: { "x-cinder-token": TOKEN } });
+    if (!res.ok) throw new Error(await res.text());
+    const url = URL.createObjectURL(new Blob([await res.text()], { type: "application/toml" }));
+    const link = el("a", { href: url, download: "cinder-settings.toml" });
+    document.body.append(link); link.click(); link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (e) { toast("Failed: " + e.message, true); }
+});
+$("import").addEventListener("click", () => $("import-file").click());
+$("import-file").addEventListener("change", async (e) => {
+  const file = e.target.files[0]; e.target.value = "";
+  if (!file || !confirm(`Replace your settings with the ones in ${file.name}?`)) return;
+  try {
+    const res = await fetch("/__cinder/api/import", { method: "POST", headers: { "x-cinder-token": TOKEN, "content-type": "text/plain" }, body: await file.text() });
+    if (!res.ok) throw new Error(await res.text());
+    state = await res.json(); render(); toast("Settings imported ✓");
+  } catch (err) { toast("Not imported: " + err.message, true); }
 });
 $("copy-report").addEventListener("click", async () => {
   let report;

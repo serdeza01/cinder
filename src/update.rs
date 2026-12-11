@@ -36,6 +36,7 @@ use crate::state::App;
 /// Where every version is published.
 pub const RELEASES_PAGE: &str = "https://github.com/serdeza01/cinder/releases";
 const LATEST_API: &str = "https://api.github.com/repos/serdeza01/cinder/releases/latest";
+const RELEASES_API: &str = "https://api.github.com/repos/serdeza01/cinder/releases?per_page=15";
 const FIRST_CHECK_AFTER: Duration = Duration::from_secs(20);
 const CHECK_EVERY: Duration = Duration::from_secs(6 * 3600);
 /// How often cinder looks whether Discord was closed, to install a downloaded update.
@@ -53,27 +54,75 @@ fn exe_asset() -> Option<&'static str> {
     }
 }
 
-/// A released version: `major.minor.patch`.
+/// A version: `major.minor.patch`, or a pre-release of it (`-alpha.N`,
+/// `-beta.N`, `-rc.N`), which comes before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Version(u64, u64, u64);
+pub struct Version(u64, u64, u64, Pre);
+
+/// Pre-release stage, in the order they come.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Pre {
+    Alpha(u64),
+    Beta(u64),
+    Rc(u64),
+    Release,
+}
 
 impl Version {
-    /// Reads `1.2.3` or `v1.2.3`. Pre-releases (`1.2.3-beta`) are not versions to install.
+    /// A release (not a pre-release).
+    #[cfg(test)]
+    pub const fn release(major: u64, minor: u64, patch: u64) -> Self {
+        Version(major, minor, patch, Pre::Release)
+    }
+
+    /// Reads `1.2.3`, `v1.2.3` or `1.2.3-beta.4`.
     pub fn parse(s: &str) -> Option<Self> {
         let s = s.trim();
-        let mut parts = s.strip_prefix('v').unwrap_or(s).split('.');
-        let version = Version(parts.next()?.parse().ok()?, parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
-        parts.next().is_none().then_some(version)
+        let s = s.strip_prefix('v').unwrap_or(s);
+        let (core, pre) = match s.split_once('-') {
+            Some((core, pre)) => (core, Some(pre)),
+            None => (s, None),
+        };
+        let mut parts = core.split('.');
+        let (major, minor, patch) =
+            (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+        if parts.next().is_some() {
+            return None;
+        }
+        let pre = match pre {
+            None => Pre::Release,
+            Some(pre) => {
+                let (stage, n) = pre.split_once('.')?;
+                let n = n.parse().ok()?;
+                match stage {
+                    "alpha" => Pre::Alpha(n),
+                    "beta" => Pre::Beta(n),
+                    "rc" => Pre::Rc(n),
+                    _ => return None,
+                }
+            }
+        };
+        Some(Version(major, minor, patch, pre))
+    }
+
+    pub fn is_prerelease(&self) -> bool {
+        self.3 != Pre::Release
     }
 
     pub fn current() -> Self {
-        Self::parse(env!("CARGO_PKG_VERSION")).expect("the crate version is major.minor.patch")
+        Self::parse(env!("CARGO_PKG_VERSION")).expect("the crate version is major.minor.patch[-stage.n]")
     }
 }
 
 impl std::fmt::Display for Version {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}.{}.{}", self.0, self.1, self.2)
+        write!(f, "{}.{}.{}", self.0, self.1, self.2)?;
+        match self.3 {
+            Pre::Alpha(n) => write!(f, "-alpha.{n}"),
+            Pre::Beta(n) => write!(f, "-beta.{n}"),
+            Pre::Rc(n) => write!(f, "-rc.{n}"),
+            Pre::Release => Ok(()),
+        }
     }
 }
 
@@ -89,11 +138,15 @@ pub struct Release {
     sums: Option<String>,
 }
 
-fn parse_release(v: &Value) -> Option<Release> {
-    if v["draft"].as_bool() == Some(true) || v["prerelease"].as_bool() == Some(true) {
+/// A release from GitHub's answer. Pre-releases only with `beta`.
+fn parse_release(v: &Value, beta: bool) -> Option<Release> {
+    if v["draft"].as_bool() == Some(true) || (!beta && v["prerelease"].as_bool() == Some(true)) {
         return None;
     }
     let version = Version::parse(v["tag_name"].as_str()?)?;
+    if !beta && version.is_prerelease() {
+        return None;
+    }
     let page = v["html_url"]
         .as_str()
         .filter(|url| url.starts_with("https://github.com/serdeza01/cinder/"))
@@ -261,18 +314,32 @@ fn client() -> Result<reqwest::Client> {
         .build()?)
 }
 
-fn latest_url() -> String {
+/// The latest release, or with `beta` the recent releases (pre-releases
+/// included: GitHub's "latest" never is one).
+fn releases_url(beta: bool) -> String {
     // Debug builds can be pointed at a fake release (tests).
     #[cfg(debug_assertions)]
     if let Ok(url) = std::env::var("CINDER_UPDATE_URL") {
         return url;
     }
-    LATEST_API.to_string()
+    if beta {
+        RELEASES_API.to_string()
+    } else {
+        LATEST_API.to_string()
+    }
 }
 
-async fn fetch_latest() -> Result<Release> {
+/// The newest release in GitHub's answer: one release, or a list of them.
+fn newest_release(value: &Value, beta: bool) -> Option<Release> {
+    match value {
+        Value::Array(list) => list.iter().filter_map(|r| parse_release(r, beta)).max_by_key(|r| r.version),
+        one => parse_release(one, beta),
+    }
+}
+
+async fn fetch_latest(beta: bool) -> Result<Release> {
     let res = client()?
-        .get(latest_url())
+        .get(releases_url(beta))
         .header(reqwest::header::ACCEPT, "application/vnd.github+json")
         .header("X-GitHub-Api-Version", "2022-11-28")
         .send()
@@ -283,7 +350,7 @@ async fn fetch_latest() -> Result<Release> {
     }
     let body = res.error_for_status().context("GitHub refused the check")?.bytes().await?;
     let value: Value = serde_json::from_slice(&body).context("unexpected answer from GitHub")?;
-    parse_release(&value).context("unexpected answer from GitHub")
+    newest_release(&value, beta).context("unexpected answer from GitHub")
 }
 
 /// Asks GitHub for the latest release. Returns it if it is newer than this cinder.
@@ -293,7 +360,7 @@ async fn check(app: &App) -> Result<Option<Release>> {
         s.phase = Phase::Checking;
         s.error = None;
     });
-    match fetch_latest().await {
+    match fetch_latest(app.cfg().updates.beta).await {
         Ok(release) => {
             let available = release.version > Version::current();
             u.set(|s| {
@@ -889,10 +956,17 @@ mod tests {
 
     #[test]
     fn versions_compare_by_number() {
-        assert_eq!(Version::parse("v0.3.0"), Some(Version(0, 3, 0)));
-        assert_eq!(Version::parse(" 1.10.2 "), Some(Version(1, 10, 2)));
+        assert_eq!(Version::parse("v0.3.0"), Some(Version::release(0, 3, 0)));
+        assert_eq!(Version::parse(" 1.10.2 "), Some(Version::release(1, 10, 2)));
         assert!(Version::parse("0.10.0") > Version::parse("0.9.9"));
-        assert_eq!(Version::parse("0.4.0-beta.1"), None);
+        assert!(Version::parse("0.4.0-beta.1") < Version::parse("0.4.0-beta.2"));
+        assert!(Version::parse("0.4.0-beta.2") < Version::parse("0.4.0-rc.1"));
+        assert!(Version::parse("0.4.0-rc.1") < Version::parse("0.4.0"));
+        assert!(Version::parse("0.4.0") < Version::parse("0.4.1-alpha.1"));
+        assert_eq!(Version::parse("v0.6.0-beta.3").unwrap().to_string(), "0.6.0-beta.3");
+        assert!(Version::parse("0.6.0-beta.3").unwrap().is_prerelease());
+        assert_eq!(Version::parse("0.4.0-preview.1"), None);
+        assert_eq!(Version::parse("0.4.0-beta"), None);
         assert_eq!(Version::parse("0.4"), None);
         assert_eq!(Version::parse("0.4.0.1"), None);
         assert_eq!(Version::current().to_string(), env!("CARGO_PKG_VERSION"));
@@ -914,8 +988,8 @@ mod tests {
 
     #[test]
     fn reads_github_releases() {
-        let r = parse_release(&release_json("v0.4.0")).unwrap();
-        assert_eq!(r.version, Version(0, 4, 0));
+        let r = parse_release(&release_json("v0.4.0"), false).unwrap();
+        assert_eq!(r.version, Version::release(0, 4, 0));
         assert!(r.page.ends_with("/tag/v0.4.0"));
         assert!(r.sums.unwrap().ends_with("SHA256SUMS.txt"));
         if cfg!(windows) {
@@ -926,11 +1000,24 @@ mod tests {
 
         let mut pre = release_json("v0.5.0");
         pre["prerelease"] = json!(true);
-        assert!(parse_release(&pre).is_none());
+        assert!(parse_release(&pre, false).is_none());
+        assert_eq!(parse_release(&pre, true).unwrap().version.to_string(), "0.5.0");
 
         let mut elsewhere = release_json("v0.4.0");
         elsewhere["html_url"] = json!("https://evil.example/cinder");
-        assert_eq!(parse_release(&elsewhere).unwrap().page, RELEASES_PAGE);
+        assert_eq!(parse_release(&elsewhere, false).unwrap().page, RELEASES_PAGE);
+    }
+
+    #[test]
+    fn beta_picks_the_newest_release_pre_releases_included() {
+        let mut beta = release_json("v0.6.0-beta.1");
+        beta["prerelease"] = json!(true);
+        let list = json!([release_json("v0.5.0"), beta, release_json("v0.4.0")]);
+        assert_eq!(newest_release(&list, true).unwrap().version.to_string(), "0.6.0-beta.1");
+        assert_eq!(newest_release(&list, false).unwrap().version.to_string(), "0.5.0");
+        assert_eq!(newest_release(&release_json("v0.5.0"), false).unwrap().version.to_string(), "0.5.0");
+        // A pre-release by its name, even when GitHub does not say so.
+        assert!(newest_release(&release_json("v0.7.0-rc.1"), false).is_none());
     }
 
     #[test]
@@ -977,15 +1064,15 @@ mod tests {
         let dir = temp_dir("previous");
         assert_eq!(previous_in(&dir), None);
         std::fs::write(dir.join("cinder.old.exe"), "old").unwrap();
-        keep_previous(&dir, Version(0, 0, 1));
+        keep_previous(&dir, Version::release(0, 0, 1));
         assert!(!dir.join("cinder.old.exe").exists());
         assert_eq!(std::fs::read_to_string(dir.join(PREVIOUS_EXE)).unwrap(), "old");
-        assert_eq!(previous_in(&dir), Some(Version(0, 0, 1)));
+        assert_eq!(previous_in(&dir), Some(Version::release(0, 0, 1)));
         // Never offered when it is not older than this cinder.
         std::fs::write(dir.join(PREVIOUS_FILE), "999.0.0").unwrap();
         assert_eq!(previous_in(&dir), None);
         // Nothing to keep: the earlier one stays.
-        keep_previous(&dir, Version(0, 0, 2));
+        keep_previous(&dir, Version::release(0, 0, 2));
         assert_eq!(std::fs::read_to_string(dir.join(PREVIOUS_EXE)).unwrap(), "old");
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -997,7 +1084,7 @@ mod tests {
             std::fs::write(dir.join(name), "x").unwrap();
         }
         let (version, path) = find_staged(&dir).unwrap();
-        assert_eq!(version, Version(99, 0, 0));
+        assert_eq!(version, Version::release(99, 0, 0));
         assert!(path.ends_with("cinder-99.0.0.exe"));
         std::fs::remove_dir_all(&dir).unwrap();
     }

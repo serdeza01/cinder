@@ -13,10 +13,12 @@
 //! - Right-click a message → Apps → cinder: actions on that message.
 //! - Right-click a user → Apps → cinder: actions on that person.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::Duration;
 
 use bytes::Bytes;
+use regex::Regex;
 use serde_json::{json, Value};
 use tracing::{info, warn};
 
@@ -47,6 +49,7 @@ const PRIMARY: u64 = 1;
 const SECONDARY: u64 = 2;
 const SUCCESS: u64 = 3;
 const DANGER: u64 = 4;
+const LINK_BUTTON: u64 = 5;
 
 /// Right-click a message → Apps.
 pub const FORGET_MESSAGE: &str = "Forget its history";
@@ -703,6 +706,90 @@ fn modal_submit(app: &Arc<App>, data: &Value) -> Reply {
     Reply::Message(View::text("Saved."))
 }
 
+/// Written once a version said hello (see [`welcome_once`]).
+const WELCOMED_FILE: &str = "welcomed-version.txt";
+static WELCOMED: AtomicBool = AtomicBool::new(false);
+
+/// What's new in this version: the first lines of its CHANGELOG entry
+/// ("Unreleased" for a build made between two releases).
+fn whats_new() -> Vec<String> {
+    const CHANGELOG: &str = include_str!("../../CHANGELOG.md");
+    static LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[([^\]]+)\]\([^)]*\)").unwrap());
+    let heading = format!("[{}]", env!("CARGO_PKG_VERSION"));
+    let sections: Vec<&str> = CHANGELOG.split("\n## ").collect();
+    let section = sections
+        .iter()
+        .find(|s| s.starts_with(&heading))
+        .or_else(|| sections.iter().find(|s| s.starts_with("[Unreleased]")))
+        .copied()
+        .unwrap_or_default();
+    section
+        .lines()
+        .filter_map(|line| line.strip_prefix("- "))
+        .map(|line| crate::util::one_line(&LINK.replace_all(line, "$1"), 110))
+        .take(6)
+        .collect()
+}
+
+fn welcome_view() -> View {
+    let version = env!("CARGO_PKG_VERSION");
+    let mut content = format!("🔥 **cinder {version}** is running. Only you see this message.\n");
+    let news = whats_new();
+    if !news.is_empty() {
+        content.push_str("\n**What's new**\n");
+        for line in news {
+            content.push_str(&format!("• {line}\n"));
+        }
+    }
+    content
+        .push_str("\nEvery mod is in the panel, sorted by category: the button below, or `/cinder menu` in any chat.");
+    View {
+        content,
+        embeds: Vec::new(),
+        components: vec![row(vec![
+            button(PRIMARY, "Open the panel", "🔥", "cinder:home"),
+            button(SECONDARY, "All options", "⚙️", "cinder:settings"),
+            json!({
+                "type": 2,
+                "style": LINK_BUTTON,
+                "label": "What's new",
+                "url": format!("https://github.com/serdeza01/cinder/releases/tag/v{version}"),
+            }),
+            button(SECONDARY, "Don't show again", "🔕", "cinder:no-welcome"),
+        ])],
+    }
+}
+
+/// After installing or updating cinder, the first chat you open gets a short
+/// message from cinder's app: what's new and how to open the panel. Once per
+/// version, and only you see it.
+pub fn welcome_once(app: &Arc<App>, channel_id: u64) {
+    if !app.cfg().general.welcome_messages || app.safe.is_active() || WELCOMED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let marker = app.paths.root.join(WELCOMED_FILE);
+    if std::fs::read_to_string(&marker).is_ok_and(|v| v.trim() == env!("CARGO_PKG_VERSION")) {
+        return;
+    }
+    if app.injector.lock().unwrap().is_none() {
+        // Not connected to the gateway yet: the next chat will do.
+        WELCOMED.store(false, Ordering::Relaxed);
+        return;
+    }
+    let _ = std::fs::write(&marker, env!("CARGO_PKG_VERSION"));
+    let app = app.clone();
+    tokio::spawn(async move {
+        // After the chat's messages, so that it shows at the bottom.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let guild = crate::plugins::guilds::guild_id(&app, channel_id).map(|g| g.to_string());
+        let payload = json!({ "data": { "name": "cinder", "type": CHAT_INPUT }, "guild_id": guild });
+        let interaction = next_snowflake().to_string();
+        let msg = message(&app, &payload, &interaction, channel_id, next_snowflake(), &welcome_view());
+        app.inject("MESSAGE_CREATE", msg);
+        info!("welcome message shown");
+    });
+}
+
 /// A button or a menu of the panel was used.
 fn component(app: &Arc<App>, payload: &Value, channel_id: Option<u64>) -> Reply {
     let data = &payload["data"];
@@ -744,6 +831,12 @@ fn component(app: &Arc<App>, payload: &Value, channel_id: Option<u64>) -> Reply 
             Reply::Update(home(
                 app,
                 Some("⬆️ Installing the new version… Discord reconnects by itself in a few seconds."),
+            ))
+        }
+        ("no-welcome", _) => {
+            settings::update(app, |c| c.general.welcome_messages = false);
+            Reply::Update(View::text(
+                "🔕 cinder will not show this message after updates anymore. To see it again: settings page → Discord.",
             ))
         }
         ("help", _) => Reply::Update(help_view()),
@@ -801,6 +894,17 @@ mod tests {
         assert!(is_icon_path(&format!("/avatars/{APP_ID}/{ICON_HASH}.webp")));
         assert!(!is_icon_path("/avatars/42/abc.png"));
         assert!(icon_png().starts_with(b"\x89PNG"));
+    }
+
+    #[test]
+    fn welcome_message_fits_discord_limits() {
+        let view = welcome_view();
+        assert!(view.content.chars().count() <= 2000);
+        assert!(view.content.contains(env!("CARGO_PKG_VERSION")));
+        assert!(!whats_new().is_empty(), "CHANGELOG.md has an entry for this version, or Unreleased");
+        assert!(whats_new().iter().all(|line| !line.contains("](")), "links are turned into text");
+        assert_eq!(view.components.len(), 1);
+        assert!(view.components[0]["components"].as_array().unwrap().len() <= 5);
     }
 
     #[test]

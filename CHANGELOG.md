@@ -10,6 +10,9 @@ All notable changes to cinder are listed here. The format follows [Keep a Change
 - **Problems** section on the settings page: the recent log, and a report to copy into a GitHub issue (versions, mods on, recent log; never messages or tokens).
 - **Go back to the previous version** from the settings page, after an update (Windows). Automatic updates are then turned off.
 - Robustness tests: Discord events and API answers, with fields missing or of another type, go through every mod at once.
+- **What's new in Discord**: after installing or updating cinder, the first chat you open gets a short message from cinder's app (only you see it), with what's new and a button to open the panel. It can be turned off.
+- **Backup**: export every setting to a file, and import it back (settings page).
+- **Beta versions**: turn on **Get beta versions** to also get pre-releases (`x.y.z-beta.n`).
 
 ### Fixed
 - Mods could crash on unexpected data from Discord (a field of another type than usual), found by the new tests: Fake Nitro's picker, Experiments, Show hidden channels, the status mods, Reveal spoilers and the mods that change sent messages.
