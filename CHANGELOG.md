@@ -4,6 +4,10 @@ All notable changes to cinder are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-11
+
+cinder now tells you about new versions and, on Windows, installs them by itself.
+
 ### Added
 - **Updates**: cinder checks GitHub for a new version a few seconds after it starts, then every 6 hours, and tells you with a notification.
   - On Windows it downloads the new version in the background and keeps it only if it matches the release's SHA-256 and starts correctly.
@@ -68,7 +72,8 @@ cinder is now open source, with a settings page, three new mods and Discord PTB,
 - Mutual group DMs in profiles.
 - Forgetting the history with a 🗑️ reaction or `!cinder clear`.
 
-[Unreleased]: https://github.com/serdeza01/cinder/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/serdeza01/cinder/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/serdeza01/cinder/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/serdeza01/cinder/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/serdeza01/cinder/releases/tag/v0.2.0
 [0.1.0]: https://github.com/serdeza01/cinder/commit/e8f8de5
