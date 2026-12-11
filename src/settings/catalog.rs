@@ -19,8 +19,14 @@ pub enum Category {
 }
 
 impl Category {
-    pub const ALL: [Category; 6] =
-        [Category::Messages, Category::Sending, Category::People, Category::Status, Category::Privacy, Category::Extras];
+    pub const ALL: [Category; 6] = [
+        Category::Messages,
+        Category::Sending,
+        Category::People,
+        Category::Status,
+        Category::Privacy,
+        Category::Extras,
+    ];
 
     pub fn id(self) -> &'static str {
         match self {
@@ -61,17 +67,26 @@ impl Category {
 }
 
 /// How an option is edited on the settings page.
-// Text and Lines are for the mods with free-form options (next pull requests).
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum OptKind {
     Bool,
-    Select { choices: &'static [(&'static str, &'static str)] },
-    Number { min: i64, max: i64 },
-    Text { placeholder: &'static str },
+    Select {
+        choices: &'static [(&'static str, &'static str)],
+    },
+    Number {
+        min: i64,
+        max: i64,
+    },
+    // For the status mods (next pull request).
+    #[allow(dead_code)]
+    Text {
+        placeholder: &'static str,
+    },
     /// One entry per line (lists of words, rules…).
-    Lines { placeholder: &'static str },
+    Lines {
+        placeholder: &'static str,
+    },
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -288,6 +303,120 @@ pub static MODS: &[ModInfo] = &[
         set: |c, on| c.clean_links.enabled = on,
         options: &[],
         warning: None,
+    },
+    ModInfo {
+        id: "reply-ping",
+        name: "No reply ping",
+        label: "Replies don't ping the author",
+        description: "Replies you send don't mention the person you reply to. Mention them yourself when you want to.",
+        category: Category::Sending,
+        aliases: &["noreplymention", "no-reply-mention"],
+        get: |c| c.mods.no_reply_mention,
+        set: |c, on| c.mods.no_reply_mention = on,
+        options: &[],
+        warning: None,
+    },
+    ModInfo {
+        id: "text-replace",
+        name: "Text replace",
+        label: "Replace words as I send them",
+        description: "Your own rules change your messages as you send them: `teh => the`, or `/regex/ => text` for a regular expression. Code is left alone.",
+        category: Category::Sending,
+        aliases: &["textreplace", "replace"],
+        get: |c| c.mods.text_replace,
+        set: |c, on| c.mods.text_replace = on,
+        options: &[opt(
+            "text_replace.rules",
+            "Rules, one per line",
+            OptKind::Lines { placeholder: "teh => the\n/\\bu\\b/ => you" },
+        )],
+        warning: None,
+    },
+    ModInfo {
+        id: "timestamps",
+        name: "Send timestamps",
+        label: "[18:30] becomes everyone's local time",
+        description: "Write [18:30], [18h], [24/12 18:30], [2026-12-24 18:30] or [in 2h]: it is sent as a Discord timestamp, shown in each person's own time zone.",
+        category: Category::Sending,
+        aliases: &["sendtimestamps", "time"],
+        get: |c| c.mods.send_timestamps,
+        set: |c, on| c.mods.send_timestamps = on,
+        options: &[opt(
+            "timestamps.style",
+            "Shown as",
+            OptKind::Select {
+                choices: &[
+                    ("auto", "Automatic (time, or date and time)"),
+                    ("t", "16:20"),
+                    ("T", "16:20:30"),
+                    ("d", "20/04/2021"),
+                    ("D", "20 April 2021"),
+                    ("f", "20 April 2021 16:20"),
+                    ("F", "Tuesday, 20 April 2021 16:20"),
+                    ("R", "in 2 hours"),
+                ],
+            },
+        )],
+        warning: None,
+    },
+    ModInfo {
+        id: "tags",
+        name: "Tags",
+        label: ";;name inserts my saved texts",
+        description: "Save texts under a name, then type ;;name in a message to insert it. /cinder tags lists them.",
+        category: Category::Sending,
+        aliases: &["customcommands", "snippets"],
+        get: |c| c.mods.tags,
+        set: |c, on| c.mods.tags = on,
+        options: &[opt(
+            "tags.tags",
+            "Tags, one per line (name: text, \\n for a new line)",
+            OptKind::Lines { placeholder: "hi: Hello there!\nsig: -- sent from my PC" },
+        )],
+        warning: None,
+    },
+    ModInfo {
+        id: "unindent",
+        name: "Unindent code",
+        label: "Remove extra indentation from code blocks",
+        description: "Code blocks you paste lose the indentation shared by all their lines.",
+        category: Category::Sending,
+        aliases: &[],
+        get: |c| c.mods.unindent,
+        set: |c, on| c.mods.unindent = on,
+        options: &[],
+        warning: None,
+    },
+    ModInfo {
+        id: "anonymise",
+        name: "Anonymous file names",
+        label: "Random names for files I send",
+        description: "Files you send get a random name with the same extension (IMG_2041.jpg → 3fa8c01d2e.jpg).",
+        category: Category::Sending,
+        aliases: &["anonymisefilenames", "anonymize"],
+        get: |c| c.mods.anonymise_files,
+        set: |c, on| c.mods.anonymise_files = on,
+        options: &[],
+        warning: None,
+    },
+    ModInfo {
+        id: "fake-nitro",
+        name: "Fake Nitro",
+        label: "Send any emoji or sticker as an image",
+        description: "Without Nitro, custom emojis from other servers and stickers you cannot use are sent as images.",
+        category: Category::Sending,
+        aliases: &["fakenitro", "nitro"],
+        get: |c| c.mods.fake_nitro,
+        set: |c, on| c.mods.fake_nitro = on,
+        options: &[
+            opt("fake_nitro.emoji_size", "Emoji size (pixels)", OptKind::Number { min: 16, max: 512 }),
+            opt(
+                "fake_nitro.unlock_picker",
+                "Show every emoji in the picker (Phoenix believes you have Nitro: other Nitro features then fail)",
+                BOOL,
+            ),
+        ],
+        warning: Some("Goes against Discord's rules more than most mods (like Vencord's Fake Nitro)."),
     },
 ];
 

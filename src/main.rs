@@ -11,6 +11,7 @@ mod ca;
 mod cdn_cache;
 mod codec;
 mod config;
+mod discord_api;
 mod gateway;
 mod http_hooks;
 mod install;

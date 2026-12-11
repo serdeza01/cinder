@@ -103,6 +103,9 @@ fn commands() -> &'static [Value] {
                         }]),
                     ),
                     sub("settings", "Open every option of cinder in your browser", json!([])),
+                    sub("tags", "List your tags (type ;;name in a message to insert one)", json!([])),
+                    sub("invite", "Create a friend invite link (only you see it)", json!([])),
+                    sub("spotify", "Share the Spotify track you are listening to in this chat", json!([])),
                     sub("help", "What cinder does and how to use it", json!([])),
                 ]),
             ),
@@ -393,6 +396,49 @@ fn category_view(app: &App, category: Category, note: Option<&str>) -> View {
     View { content: content.trim_end().to_string(), components }
 }
 
+fn tags_text(app: &App) -> String {
+    let cfg = app.cfg();
+    let tags = crate::plugins::outgoing::tag_list(&cfg);
+    if tags.is_empty() {
+        return "🏷️ No tags yet. Add some on the settings page (Sending messages → Tags), as `name: text`.".to_string();
+    }
+    let mut text = String::from("🏷️ **Your tags** (type `;;name` in a message):\n");
+    for (name, value) in tags {
+        let preview = crate::util::one_line(&value, 60);
+        text.push_str(&format!("`;;{name}` {preview}\n"));
+    }
+    if !cfg.mods.tags {
+        text.push_str("-# The Tags mod is off: turn it on in /cinder menu.");
+    }
+    text
+}
+
+/// Sends the link of the Spotify track you listen to in the chat.
+async fn share_spotify(app: &App, channel_id: Option<u64>) -> String {
+    let track = {
+        let s = app.session.lock().unwrap();
+        s.own_activities.iter().find(|a| a["type"] == 2 && a["name"] == "Spotify").and_then(|a| {
+            a["sync_id"].as_str().map(|id| (id.to_string(), a["details"].as_str().unwrap_or("").to_string()))
+        })
+    };
+    let (Some((id, title)), Some(channel)) = (track, channel_id) else {
+        return "🎵 Discord does not show you listening to Spotify right now (connect Spotify in Discord's settings)."
+            .to_string();
+    };
+    let link = format!("https://open.spotify.com/track/{id}");
+    match crate::discord_api::call(
+        app,
+        http::Method::POST,
+        &format!("/channels/{channel}/messages"),
+        Some(&json!({ "content": link })),
+    )
+    .await
+    {
+        Ok(_) => format!("🎵 Shared **{title}**."),
+        Err(e) => format!("Could not share the track: {e:#}"),
+    }
+}
+
 fn help_view() -> View {
     View {
         content: format!("{}\n-# Everything is also in the panel: `/cinder menu`.", commands::HELP),
@@ -425,6 +471,15 @@ async fn respond(app: &Arc<App>, payload: &Value) -> Reply {
                         Reply::Message(View::text("⚙️ cinder's settings are open in your browser."))
                     }
                     "help" => Reply::Message(help_view()),
+                    "tags" => Reply::Message(View::text(tags_text(app))),
+                    "invite" => Reply::Message(View::text(match crate::discord_api::call(app, http::Method::POST, "/users/@me/invites", Some(&json!({}))).await {
+                        Ok(invite) => match invite["code"].as_str() {
+                            Some(code) => format!("🤝 Your friend invite: https://discord.gg/{code}\n-# Anyone with this link can add you as a friend. It expires in a week."),
+                            None => "Discord did not give an invite code.".to_string(),
+                        },
+                        Err(e) => format!("Could not create the invite: {e:#}"),
+                    })),
+                    "spotify" => Reply::Message(View::text(share_spotify(app, channel_id).await)),
                     _ => Reply::Message(home(app, None)),
                 }
             }
@@ -486,7 +541,10 @@ fn component(app: &Arc<App>, payload: &Value, channel_id: Option<u64>) -> Reply 
         }
         ("update", _) => {
             update::start_from_menu(app, &tokio::runtime::Handle::current());
-            Reply::Update(home(app, Some("⬆️ Installing the new version… Discord reconnects by itself in a few seconds.")))
+            Reply::Update(home(
+                app,
+                Some("⬆️ Installing the new version… Discord reconnects by itself in a few seconds."),
+            ))
         }
         ("help", _) => Reply::Update(help_view()),
         _ => Reply::Update(home(app, None)),
@@ -503,7 +561,8 @@ mod tests {
         let patched = patch_command_index(&serde_json::to_vec(&index).unwrap()).unwrap();
         let v: Value = serde_json::from_slice(&patched).unwrap();
         assert_eq!(v["applications"][0]["id"], APP_ID.to_string());
-        let names: Vec<&str> = v["application_commands"].as_array().unwrap().iter().filter_map(|c| c["name"].as_str()).collect();
+        let names: Vec<&str> =
+            v["application_commands"].as_array().unwrap().iter().filter_map(|c| c["name"].as_str()).collect();
         assert!(names.contains(&"cinder") && names.contains(&FORGET_MESSAGE));
         assert!(patch_command_index(&patched).is_none());
         assert!(patch_command_index(b"{}").is_none());

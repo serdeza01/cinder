@@ -4,6 +4,7 @@
 pub mod clean_links;
 pub mod commands;
 pub mod discord_app;
+pub mod guilds;
 pub mod message_logger;
 pub mod mutual_groups;
 pub mod outgoing;
@@ -81,7 +82,8 @@ fn process(app: &Arc<App>, t: &str, raw: &[u8]) -> Result<Option<Vec<Vec<u8>>>> 
     match t {
         "READY" => {
             mutual_groups::on_ready(app, raw)?;
-            return Ok(None);
+            guilds::on_ready(app, raw)?;
+            return outgoing::patch_ready(app, raw);
         }
         "MESSAGE_CREATE"
         | "MESSAGE_UPDATE"
@@ -96,7 +98,14 @@ fn process(app: &Arc<App>, t: &str, raw: &[u8]) -> Result<Option<Vec<Vec<u8>>>> 
         | "PRESENCE_UPDATE"
         | "READY_SUPPLEMENTAL"
         | "GUILD_MEMBER_LIST_UPDATE"
-        | "GUILD_MEMBERS_CHUNK" => {}
+        | "GUILD_MEMBERS_CHUNK"
+        | "GUILD_CREATE"
+        | "GUILD_UPDATE"
+        | "GUILD_DELETE"
+        | "GUILD_EMOJIS_UPDATE"
+        | "GUILD_STICKERS_UPDATE"
+        | "THREAD_CREATE"
+        | "SESSIONS_REPLACE" => {}
         // Only read to log its shape.
         "DELETED_ENTITY_IDS" if app.verbose => {}
         _ => return Ok(None),
@@ -118,6 +127,7 @@ fn dispatch(app: &Arc<App>, t: &str, v: &mut Value) -> Result<Action> {
     let Some(d) = v.get_mut("d") else { return Ok(Action::Pass) };
     match t {
         "MESSAGE_CREATE" => {
+            guilds::on_event(app, t, d);
             typing::on_message_create(app, d);
             // Logged as is first, decorated afterwards.
             message_logger::on_create(app, d)?;
@@ -158,7 +168,29 @@ fn dispatch(app: &Arc<App>, t: &str, v: &mut Value) -> Result<Action> {
             Ok(if changed { Action::Modified } else { Action::Pass })
         }
         "DELETED_ENTITY_IDS" => Ok(Action::Pass),
+        "SESSIONS_REPLACE" => {
+            let mut activities: Vec<Value> = Vec::new();
+            for session in d.as_array().into_iter().flatten() {
+                for a in session["activities"].as_array().into_iter().flatten() {
+                    if !activities.iter().any(|x| x["name"] == a["name"] && x["type"] == a["type"]) {
+                        activities.push(a.clone());
+                    }
+                }
+            }
+            app.session.lock().unwrap().own_activities = activities;
+            Ok(Action::Pass)
+        }
+        "GUILD_CREATE"
+        | "GUILD_UPDATE"
+        | "GUILD_DELETE"
+        | "GUILD_EMOJIS_UPDATE"
+        | "GUILD_STICKERS_UPDATE"
+        | "THREAD_CREATE" => {
+            guilds::on_event(app, t, d);
+            Ok(Action::Pass)
+        }
         _ => {
+            guilds::on_event(app, t, d);
             mutual_groups::on_channel_event(app, t, d);
             Ok(Action::Pass)
         }

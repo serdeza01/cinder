@@ -32,12 +32,28 @@ pub fn empty() -> Body {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Route {
-    Typing { channel_id: u64 },
-    MessageList { channel_id: u64 },
-    SendMessage { channel_id: u64 },
-    EditMessage,
-    Reaction { channel_id: u64, message_id: u64, emoji: String },
-    Profile { user_id: u64 },
+    Typing {
+        channel_id: u64,
+    },
+    MessageList {
+        channel_id: u64,
+    },
+    SendMessage {
+        channel_id: u64,
+    },
+    EditMessage {
+        channel_id: u64,
+    },
+    /// Upload slots asked before sending files.
+    UploadSlots,
+    Reaction {
+        channel_id: u64,
+        message_id: u64,
+        emoji: String,
+    },
+    Profile {
+        user_id: u64,
+    },
     /// The apps and commands Phoenix shows (cinder's app is added).
     CommandIndex,
     /// Details about apps, by id.
@@ -86,7 +102,10 @@ impl Route {
                 ("POST", ["channels", c, "messages"]) => {
                     id(c).map_or(Route::Other, |channel_id| Route::SendMessage { channel_id })
                 }
-                ("PATCH", ["channels", _, "messages", _]) => Route::EditMessage,
+                ("PATCH", ["channels", c, "messages", _]) => {
+                    id(c).map_or(Route::Other, |channel_id| Route::EditMessage { channel_id })
+                }
+                ("POST", ["channels", _, "attachments"]) => Route::UploadSlots,
                 ("PUT", ["channels", c, "messages", m, "reactions", emoji, "@me"]) => match (id(c), id(m)) {
                     (Some(channel_id), Some(message_id)) => {
                         Route::Reaction { channel_id, message_id, emoji: percent_decode(emoji) }
@@ -148,6 +167,7 @@ pub async fn handle(req: Request<Incoming>, host: String, app: Arc<App>) -> Resu
     }
     if is_api_host(&host) {
         mutual_groups::maybe_refresh_private_channels(&app, &parts.headers);
+        app.api_auth.remember(&host, &parts.headers);
     }
 
     if let Route::Typing { channel_id } = route {
@@ -193,7 +213,8 @@ pub async fn handle(req: Request<Incoming>, host: String, app: Arc<App>) -> Resu
     // cinder's own app: answered here, never sent to Discord.
     if let Route::Interaction = route {
         let content_type = parts.headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or_default();
-        if let Some(payload) = discord_app::interaction_payload(content_type, &body_bytes).filter(discord_app::is_ours) {
+        if let Some(payload) = discord_app::interaction_payload(content_type, &body_bytes).filter(discord_app::is_ours)
+        {
             discord_app::handle(&app, payload);
             return Ok(Response::builder().status(StatusCode::NO_CONTENT).body(empty())?);
         }
@@ -207,7 +228,10 @@ pub async fn handle(req: Request<Incoming>, host: String, app: Arc<App>) -> Resu
     }
     // Messages you send or edit: links cleaned…
     let body_bytes = match route {
-        Route::SendMessage { .. } | Route::EditMessage => outgoing::rewrite(&app, &parts.headers, body_bytes),
+        Route::SendMessage { channel_id } | Route::EditMessage { channel_id } => {
+            outgoing::rewrite(&app, &parts.headers, body_bytes, Some(channel_id))
+        }
+        Route::UploadSlots => outgoing::rewrite_upload_slots(&app, body_bytes),
         _ => body_bytes,
     };
 
@@ -489,7 +513,8 @@ mod dev_dump {
                 if let Ok(resp) = req.send().await {
                     let status = resp.status().as_u16();
                     if let Ok(bytes) = resp.bytes().await {
-                        let name: String = path.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+                        let name: String =
+                            path.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
                         save(&format!("probe{name}"), &format!("response-{status}"), &bytes);
                     }
                 }

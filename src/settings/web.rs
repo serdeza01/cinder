@@ -182,10 +182,8 @@ fn state(app: &App) -> Result<Value> {
             })
         })
         .collect();
-    let categories: Vec<Value> = Category::ALL
-        .iter()
-        .map(|c| json!({ "id": c.id(), "label": c.label(), "emoji": c.emoji() }))
-        .collect();
+    let categories: Vec<Value> =
+        Category::ALL.iter().map(|c| json!({ "id": c.id(), "label": c.label(), "emoji": c.emoji() })).collect();
     Ok(json!({
         "version": env!("CARGO_PKG_VERSION"),
         "discord": cfg.launcher.channel.label(),

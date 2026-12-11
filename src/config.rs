@@ -87,6 +87,11 @@ pub struct Config {
     pub mutual_groups: MutualGroupsConfig,
     pub clean_links: CleanLinksConfig,
     pub updates: UpdatesConfig,
+    pub mods: ModsConfig,
+    pub text_replace: TextReplaceConfig,
+    pub timestamps: TimestampsConfig,
+    pub tags: TagsConfig,
+    pub fake_nitro: FakeNitroConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -398,6 +403,84 @@ pub struct UpdatesConfig {
 impl Default for UpdatesConfig {
     fn default() -> Self {
         Self { check: true, auto_install: true }
+    }
+}
+
+/// On/off switches of the mods that have no options of their own (their
+/// options, when they have some, have their own section).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ModsConfig {
+    /// Replies don't mention the author of the replied message.
+    pub no_reply_mention: bool,
+    /// Your find → replace rules ([text_replace]).
+    pub text_replace: bool,
+    /// Removes the common indentation of code blocks you send.
+    pub unindent: bool,
+    /// `[18:30]` becomes a timestamp everyone sees in their own time zone.
+    pub send_timestamps: bool,
+    /// Gives random names to the files you send.
+    pub anonymise_files: bool,
+    /// `;;name` becomes the text saved under that name ([tags]).
+    pub tags: bool,
+    /// Emojis and stickers you cannot use are sent as images ([fake_nitro]).
+    pub fake_nitro: bool,
+}
+
+impl Default for ModsConfig {
+    fn default() -> Self {
+        Self {
+            no_reply_mention: false,
+            text_replace: true,
+            unindent: true,
+            send_timestamps: true,
+            anonymise_files: false,
+            tags: true,
+            fake_nitro: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TextReplaceConfig {
+    /// One rule per line: `find => replace`, or `/regex/ => replace`.
+    pub rules: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TimestampsConfig {
+    /// "auto" (time, or date and time), or a Discord style: t, T, d, D, f, F, R.
+    pub style: String,
+}
+
+impl Default for TimestampsConfig {
+    fn default() -> Self {
+        Self { style: "auto".into() }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TagsConfig {
+    /// One per line: `name: text` (`\n` for a new line).
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FakeNitroConfig {
+    /// Size of emojis sent as images, in pixels.
+    pub emoji_size: u32,
+    /// Make Phoenix believe you have Nitro, so that its emoji picker shows
+    /// every emoji. Other Nitro features then fail.
+    pub unlock_picker: bool,
+}
+
+impl Default for FakeNitroConfig {
+    fn default() -> Self {
+        Self { emoji_size: 48, unlock_picker: false }
     }
 }
 
