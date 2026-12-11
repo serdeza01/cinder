@@ -1,9 +1,9 @@
-//! Compression du gateway (`compress=zlib-stream` ou `compress=zstd-stream`).
+//! Gateway compression (`compress=zlib-stream` or `compress=zstd-stream`).
 //!
-//! Dans les deux cas, un seul flux compressé couvre toute la connexion et chaque
-//! payload est « vidé » (flush) à la fin d'un message WebSocket. Le proxy garde
-//! donc un décodeur pour le flux de Discord et son propre encodeur pour le flux
-//! renvoyé à Phoenix.
+//! In both cases a single compressed stream spans the whole connection and each
+//! payload is flushed at the end of a WebSocket message. The proxy therefore keeps
+//! a decoder for Discord's stream and its own encoder for the stream sent back
+//! to Phoenix.
 
 use anyhow::{bail, Result};
 use flate2::{Compress, Compression as Level, Decompress, FlushCompress, FlushDecompress, Status};
@@ -44,8 +44,8 @@ impl Inflater {
         })
     }
 
-    /// Donne le payload décompressé, ou `None` si le message est incomplet
-    /// (zlib : un payload peut arriver en plusieurs messages).
+    /// Returns the decompressed payload, or `None` if the message is incomplete
+    /// (zlib: a payload can span several messages).
     pub fn push(&mut self, data: &[u8]) -> Result<Option<Vec<u8>>> {
         match self {
             Self::None => Ok(Some(data.to_vec())),
@@ -109,7 +109,7 @@ fn zlib_inflate(d: &mut Decompress, input: &[u8]) -> Result<Vec<u8>> {
             if pos >= input.len() {
                 break;
             }
-            bail!("flux zlib bloqué");
+            bail!("zlib stream is stuck");
         }
     }
     Ok(out)
@@ -184,7 +184,7 @@ mod tests {
             br#"{"op":10,"d":{"heartbeat_interval":41250}}"#.to_vec(),
             format!(r#"{{"op":0,"t":"READY","s":1,"d":[{big}null]}}"#).into_bytes(),
             br#"{"op":11}"#.to_vec(),
-            "{\"op\":0,\"t\":\"MESSAGE_CREATE\",\"d\":{\"content\":\"héhé ✏️\"}}".as_bytes().to_vec(),
+            "{\"op\":0,\"t\":\"MESSAGE_CREATE\",\"d\":{\"content\":\"hehe ✏️\"}}".as_bytes().to_vec(),
         ]
     }
 
@@ -224,8 +224,8 @@ mod tests {
 
     #[test]
     fn zstd_decodes_reference_encoder_stream() {
-        // Flux produit par l'API haut niveau de zstd, avec un flush par message,
-        // comme le fait Discord.
+        // Stream produced by zstd's high-level API, flushed after each message,
+        // like Discord does.
         use std::io::Write;
         let mut enc = zstd::stream::write::Encoder::new(Vec::new(), 3).unwrap();
         let mut reader = Inflater::new(Compression::Zstd).unwrap();

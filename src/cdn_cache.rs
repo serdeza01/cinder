@@ -1,7 +1,7 @@
-//! Cache disque des pièces jointes (images, vidéos, fichiers).
+//! Disk cache for attachments (images, videos, files).
 //!
-//! Quand une pièce jointe est supprimée, le CDN de Discord finit par répondre
-//! 403/404 : le proxy sert alors la copie gardée ici.
+//! Once an attachment is deleted, Discord's CDN ends up answering 403/404:
+//! the proxy then serves the copy kept here.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -17,7 +17,7 @@ use crate::util::query_params;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttachmentKey {
     pub attachment_id: u64,
-    /// `orig` pour cdn.discordapp.com, sinon la variante redimensionnée de media.discordapp.net.
+    /// `orig` for cdn.discordapp.com, otherwise the resized media.discordapp.net variant.
     pub variant: String,
 }
 
@@ -51,20 +51,25 @@ impl AttachmentKey {
 
 pub struct AttachmentCache {
     dir: PathBuf,
-    cfg: AttachmentsConfig,
+    cfg: std::sync::RwLock<AttachmentsConfig>,
 }
 
 impl AttachmentCache {
     pub fn new(dir: PathBuf, cfg: AttachmentsConfig) -> Self {
-        Self { dir, cfg }
+        Self { dir, cfg: std::sync::RwLock::new(cfg) }
+    }
+
+    /// Applies a config change made from the tray menu.
+    pub fn set_config(&self, cfg: AttachmentsConfig) {
+        *self.cfg.write().unwrap() = cfg;
     }
 
     pub fn enabled(&self) -> bool {
-        self.cfg.cache
+        self.cfg.read().unwrap().cache
     }
 
     pub fn max_file_bytes(&self) -> u64 {
-        self.cfg.max_file_mb * 1024 * 1024
+        self.cfg.read().unwrap().max_file_mb * 1024 * 1024
     }
 
     fn entry_dir(&self, key: &AttachmentKey) -> PathBuf {
@@ -86,11 +91,11 @@ impl AttachmentCache {
         std::fs::write(&tmp, bytes)?;
         std::fs::rename(&tmp, &bin)?;
         std::fs::write(dir.join(format!("{}.ct", key.variant)), content_type)?;
-        debug!(attachment = key.attachment_id, variant = %key.variant, size = bytes.len(), "pièce jointe mise en cache");
+        debug!(attachment = key.attachment_id, variant = %key.variant, size = bytes.len(), "attachment cached");
         Ok(())
     }
 
-    /// Cherche la variante exacte, sinon l'original, sinon n'importe quelle copie.
+    /// Looks for the exact variant, then the original, then any copy.
     pub fn lookup(&self, key: &AttachmentKey) -> Option<(String, Vec<u8>)> {
         let dir = self.entry_dir(key);
         let mut candidates = vec![key.variant.clone(), "orig".to_string()];
@@ -113,14 +118,14 @@ impl AttachmentCache {
         None
     }
 
-    /// Supprime toutes les copies d'une pièce jointe.
+    /// Deletes every copy of an attachment.
     pub fn remove(&self, attachment_id: u64) {
         let _ = std::fs::remove_dir_all(self.dir.join(attachment_id.to_string()));
     }
 
-    /// Supprime les copies les plus anciennes au-delà de la taille maximale.
+    /// Deletes the oldest copies above the maximum size.
     pub fn prune(&self) -> Result<()> {
-        let max = self.cfg.max_cache_mb * 1024 * 1024;
+        let max = self.cfg.read().unwrap().max_cache_mb * 1024 * 1024;
         let mut files: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
         collect_files(&self.dir, &mut files)?;
         let mut total: u64 = files.iter().map(|f| f.1).sum();
@@ -138,7 +143,7 @@ impl AttachmentCache {
                 removed += 1;
             }
         }
-        info!("cache des pièces jointes : {removed} fichier(s) supprimé(s)");
+        info!("attachment cache: {removed} file(s) removed");
         Ok(())
     }
 }
@@ -156,8 +161,56 @@ fn collect_files(dir: &Path, out: &mut Vec<(SystemTime, u64, PathBuf)>) -> Resul
     Ok(())
 }
 
-/// Télécharge une pièce jointe en tâche de fond (MP reçus, pour la garder même
-/// si elle est supprimée avant d'avoir été affichée).
+/// Query parameter added to the attachment URLs of deleted messages, so the
+/// proxy knows it must tint the image (and Phoenix fetches it again).
+pub const DELETED_MARKER: &str = "cinder=deleted";
+
+pub fn mark_deleted_url(url: &str) -> String {
+    if url.contains(DELETED_MARKER) {
+        return url.to_string();
+    }
+    let sep = if url.contains('?') { '&' } else { '?' };
+    format!("{url}{sep}{DELETED_MARKER}")
+}
+
+/// Removes the marker from a query string. Returns (query without it, was marked).
+pub fn strip_marker(query: Option<&str>) -> (Option<String>, bool) {
+    let Some(q) = query else { return (None, false) };
+    let mut marked = false;
+    let kept: Vec<&str> = q
+        .split('&')
+        .filter(|kv| {
+            let is_marker = *kv == DELETED_MARKER;
+            marked |= is_marker;
+            !is_marker && !kv.is_empty()
+        })
+        .collect();
+    let rest = (!kept.is_empty()).then(|| kept.join("&"));
+    (rest, marked)
+}
+
+/// Gives an image a red tint. Returns a PNG, or `None` if it is not a
+/// decodable image (videos, files…).
+pub fn tint_red(bytes: &[u8]) -> Option<Vec<u8>> {
+    const RED: [f32; 3] = [237.0, 66.0, 69.0];
+    const STRENGTH: f32 = 0.38;
+    if bytes.len() > 25 * 1024 * 1024 {
+        return None;
+    }
+    let img = image::load_from_memory(bytes).ok()?;
+    let mut rgba = img.to_rgba8();
+    for px in rgba.pixels_mut() {
+        for (c, red) in px.0[..3].iter_mut().zip(RED) {
+            *c = (f32::from(*c) * (1.0 - STRENGTH) + red * STRENGTH).round() as u8;
+        }
+    }
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(rgba).write_to(&mut out, image::ImageFormat::Png).ok()?;
+    Some(out.into_inner())
+}
+
+/// Downloads an attachment in the background (received DMs, to keep it even
+/// if it is deleted before being displayed).
 pub fn prefetch(app: &Arc<App>, url: &str, size: Option<u64>) {
     let Some(key) = AttachmentKey::from_url(url) else { return };
     if !app.attachments.enabled()
@@ -166,9 +219,10 @@ pub fn prefetch(app: &Arc<App>, url: &str, size: Option<u64>) {
     {
         return;
     }
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
     let app = app.clone();
     let url = url.to_string();
-    tokio::spawn(async move {
+    runtime.spawn(async move {
         let result = async {
             let resp = app.http.get(&url).send().await?;
             if !resp.status().is_success() {
@@ -186,7 +240,7 @@ pub fn prefetch(app: &Arc<App>, url: &str, size: Option<u64>) {
         }
         .await;
         if let Err(e) = result {
-            debug!("préchargement d'une pièce jointe échoué : {e}");
+            debug!("attachment prefetch failed: {e}");
         }
     });
 }
@@ -202,6 +256,28 @@ mod tests {
         let k = AttachmentKey::from_request("media.discordapp.net", "/attachments/1/22/photo.png", Some("ex=1&width=320&height=240&format=webp")).unwrap();
         assert_eq!(k.variant, "media_w320_h240_fwebp");
         assert!(AttachmentKey::from_request("cdn.discordapp.com", "/avatars/1/abc.png", None).is_none());
+    }
+
+    #[test]
+    fn marks_and_strips_deleted_urls() {
+        let url = mark_deleted_url("https://cdn.discordapp.com/attachments/1/2/a.png?ex=1&is=2");
+        assert!(url.ends_with("&cinder=deleted"));
+        assert_eq!(mark_deleted_url(&url), url);
+        assert_eq!(mark_deleted_url("https://x/a.png"), "https://x/a.png?cinder=deleted");
+        assert_eq!(strip_marker(Some("ex=1&cinder=deleted&width=3")), (Some("ex=1&width=3".into()), true));
+        assert_eq!(strip_marker(Some("cinder=deleted")), (None, true));
+        assert_eq!(strip_marker(Some("ex=1")), (Some("ex=1".into()), false));
+    }
+
+    #[test]
+    fn tints_images_red() {
+        let img = image::RgbaImage::from_pixel(2, 2, image::Rgba([0, 0, 255, 255]));
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(img).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let tinted = tint_red(png.get_ref()).unwrap();
+        let px = image::load_from_memory(&tinted).unwrap().to_rgba8().get_pixel(0, 0).0;
+        assert!(px[0] > 80 && px[2] < 200, "{px:?}");
+        assert!(tint_red(b"not an image").is_none());
     }
 
     #[test]

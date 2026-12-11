@@ -1,7 +1,7 @@
-//! Base SQLite locale : messages vus, anciennes versions et suppressions.
+//! Local SQLite database: seen messages, previous versions and deletions.
 //!
-//! On n'y stocke que ce que Discord a envoyé (jamais le contenu « décoré »
-//! affiché dans Phoenix).
+//! Only what Discord sent is stored (never the "decorated" content shown
+//! in Phoenix).
 
 use std::path::Path;
 use std::sync::Mutex;
@@ -48,9 +48,9 @@ pub enum Observed {
     Inserted,
     Unchanged,
     Edited { old: String },
-    /// Message inconnu et incomplet (ex. mise à jour partielle) : rien enregistré.
+    /// Unknown and incomplete message (e.g. partial update): nothing stored.
     Skipped,
-    /// Déjà marqué supprimé : on n'y touche plus.
+    /// Already marked as deleted: left untouched.
     Deleted,
 }
 
@@ -80,7 +80,7 @@ impl Store {
         get_in(&conn, id)
     }
 
-    /// Enregistre un message reçu (gateway ou API) et détecte les modifications.
+    /// Stores a received message (gateway or API) and detects edits.
     pub fn observe(&self, msg: &Value) -> Result<Observed> {
         let Some(id) = snowflake(&msg["id"]) else { return Ok(Observed::Skipped) };
         let content = msg.get("content").and_then(Value::as_str);
@@ -128,7 +128,7 @@ impl Store {
         }
     }
 
-    /// Anciennes versions du message, de la plus ancienne à la plus récente.
+    /// Previous versions of the message, oldest first.
     pub fn history(&self, id: u64) -> Result<Vec<String>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare_cached("SELECT content FROM edits WHERE message_id = ?1 ORDER BY seq")?;
@@ -136,7 +136,7 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Marque le message supprimé et le renvoie (s'il était connu).
+    /// Marks the message as deleted and returns it (if it was known).
     pub fn mark_deleted(&self, id: u64) -> Result<Option<Stored>> {
         let conn = self.conn.lock().unwrap();
         let Some(mut stored) = get_in(&conn, id)? else { return Ok(None) };
@@ -150,7 +150,7 @@ impl Store {
         Ok(Some(stored))
     }
 
-    /// Messages supprimés d'un salon dont l'id est dans `[lo, hi]` (bornes optionnelles).
+    /// Deleted messages of a channel whose id is in `[lo, hi]` (optional bounds).
     pub fn deleted_in_range(&self, channel_id: u64, lo: Option<u64>, hi: Option<u64>, limit: usize) -> Result<Vec<Stored>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare_cached(
@@ -170,8 +170,8 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Messages ayant un historique (supprimés ou modifiés), éventuellement d'un seul salon.
-    /// Renvoie (message, a des anciennes versions).
+    /// Messages with a history (deleted or edited), optionally from one channel.
+    /// Returns (message, has previous versions).
     pub fn logged(&self, channel_id: Option<u64>, limit: usize) -> Result<Vec<(Stored, bool)>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare_cached(
@@ -189,7 +189,7 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Oublie un message et ses anciennes versions. Renvoie ce qu'il était.
+    /// Forgets a message and its previous versions. Returns what it was.
     pub fn forget(&self, id: u64) -> Result<Option<(Stored, bool)>> {
         let conn = self.conn.lock().unwrap();
         let Some(stored) = get_in(&conn, id)? else { return Ok(None) };
@@ -198,8 +198,8 @@ impl Store {
         Ok(Some((stored, had_edits)))
     }
 
-    /// Groupes dont le nom affiché dans Phoenix a été modifié (typing) et pas
-    /// encore restauré : sert à réparer l'affichage après un arrêt brutal.
+    /// Group DMs whose name shown in Phoenix was changed (typing) and not yet
+    /// restored: used to fix the display after a crash.
     pub fn set_group_renamed(&self, channel_id: u64, renamed: bool) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         if renamed {
@@ -217,7 +217,7 @@ impl Store {
         Ok(rows.map(|r| r.map(|v| v as u64)).collect::<Result<_, _>>()?)
     }
 
-    /// Supprime les vieux messages. Renvoie le nombre de lignes effacées.
+    /// Deletes old messages. Returns the number of deleted rows.
     pub fn prune(&self, retention_days: u32, log_retention_days: u32) -> Result<usize> {
         let conn = self.conn.lock().unwrap();
         let now = now_secs();
@@ -253,7 +253,7 @@ fn row_to_stored(r: &rusqlite::Row<'_>) -> rusqlite::Result<Stored> {
     })
 }
 
-/// Fusion superficielle : les champs de `patch` remplacent ceux de `base`.
+/// Shallow merge: fields of `patch` replace those of `base`.
 fn merge(base: &Value, patch: &Value) -> Value {
     match (base, patch) {
         (Value::Object(b), Value::Object(p)) => {
@@ -288,7 +288,7 @@ mod tests {
         store.observe(&msg("100", "bye")).unwrap();
         assert_eq!(store.history(100).unwrap(), vec!["salut".to_string(), "salut toi".to_string()]);
 
-        // Mise à jour partielle (embed) : pas une modification.
+        // Partial update (embed): not an edit.
         assert_eq!(store.observe(&json!({"id": "100", "embeds": []})).unwrap(), Observed::Unchanged);
 
         let deleted = store.mark_deleted(100).unwrap().unwrap();

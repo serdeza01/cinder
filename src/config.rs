@@ -1,11 +1,11 @@
-//! Configuration (TOML) et chemins utilisés par cinder.
+//! Configuration (TOML) and file locations.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-/// Emplacements des fichiers de cinder.
+/// Where cinder keeps its files.
 #[derive(Debug, Clone)]
 pub struct Paths {
     pub root: PathBuf,
@@ -13,12 +13,14 @@ pub struct Paths {
     pub ca_dir: PathBuf,
     pub db: PathBuf,
     pub attachments: PathBuf,
+    /// Install state (backed-up shortcuts, autostart…).
+    pub install_state: PathBuf,
 }
 
 impl Paths {
-    /// `%APPDATA%\cinder` pour la config, la CA et la base des messages,
-    /// `%LOCALAPPDATA%\cinder\attachments` pour le cache des pièces jointes.
-    /// La variable `CINDER_HOME` regroupe tout dans un seul dossier (tests).
+    /// `%APPDATA%\cinder` for config, certificate and message history,
+    /// `%LOCALAPPDATA%\cinder\attachments` for the attachment cache.
+    /// `CINDER_HOME` puts everything in one folder (tests).
     pub fn resolve() -> Result<Self> {
         let (root, attachments) = match std::env::var_os("CINDER_HOME") {
             Some(home) => {
@@ -27,8 +29,8 @@ impl Paths {
                 (root, att)
             }
             None => {
-                let appdata = std::env::var_os("APPDATA").context("APPDATA introuvable")?;
-                let local = std::env::var_os("LOCALAPPDATA").context("LOCALAPPDATA introuvable")?;
+                let appdata = std::env::var_os("APPDATA").context("APPDATA is not set")?;
+                let local = std::env::var_os("LOCALAPPDATA").context("LOCALAPPDATA is not set")?;
                 (
                     PathBuf::from(appdata).join("cinder"),
                     PathBuf::from(local).join("cinder").join("attachments"),
@@ -39,41 +41,56 @@ impl Paths {
             config: root.join("config.toml"),
             ca_dir: root.join("ca"),
             db: root.join("messages.sqlite"),
+            install_state: root.join("install.json"),
             attachments,
             root,
         };
         for dir in [&paths.root, &paths.ca_dir, &paths.attachments] {
-            std::fs::create_dir_all(dir)
-                .with_context(|| format!("impossible de créer {}", dir.display()))?;
+            std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
         }
         Ok(paths)
     }
 
     pub fn print(&self) {
-        println!("config        : {}", self.config.display());
-        println!("certificat CA : {}", self.ca_dir.display());
-        println!("messages      : {}", self.db.display());
-        println!("pièces jointes: {}", self.attachments.display());
+        println!("config       : {}", self.config.display());
+        println!("certificate  : {}", self.ca_dir.display());
+        println!("messages     : {}", self.db.display());
+        println!("attachments  : {}", self.attachments.display());
     }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    pub general: GeneralConfig,
     pub proxy: ProxyConfig,
     pub launcher: LauncherConfig,
     pub message_logger: MessageLoggerConfig,
     pub attachments: AttachmentsConfig,
     pub silent_typing: SilentTypingConfig,
-    pub mutual_groups: MutualGroupsConfig,
-    pub platform_indicators: PlatformIndicatorsConfig,
     pub typing_indicator: TypingIndicatorConfig,
+    pub platform_indicators: PlatformIndicatorsConfig,
+    pub mutual_groups: MutualGroupsConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GeneralConfig {
+    /// If Discord Phoenix is started without cinder (link, update, old
+    /// shortcut…), restart it through cinder.
+    pub auto_attach: bool,
+}
+
+impl Default for GeneralConfig {
+    fn default() -> Self {
+        Self { auto_attach: true }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProxyConfig {
-    /// Port local du proxy (127.0.0.1 uniquement).
+    /// Local proxy port (127.0.0.1 only).
     pub port: u16,
 }
 
@@ -94,10 +111,10 @@ pub enum ReleaseChannel {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LaunchVia {
-    /// Lance le lanceur Discord (`%LOCALAPPDATA%\Discord\Discord.exe`).
-    Launcher,
-    /// Lance directement `phoenix-<version>\Discord.exe`.
+    /// `phoenix-<version>\Discord.exe` directly (recommended).
     App,
+    /// The Discord launcher (it may drop the proxy settings).
+    Launcher,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -105,10 +122,10 @@ pub enum LaunchVia {
 pub struct LauncherConfig {
     pub channel: ReleaseChannel,
     pub launch_via: LaunchVia,
-    /// Dossier d'installation Discord, vide = détection automatique.
+    /// Discord install folder, empty = auto-detect.
     pub discord_dir: String,
-    /// Ferme Phoenix quand cinder s'arrête (sans le proxy, il ne peut plus se connecter).
-    pub close_discord_on_exit: bool,
+    /// When cinder quits, restart Discord without cinder so it keeps working.
+    pub restart_discord_on_quit: bool,
 }
 
 impl Default for LauncherConfig {
@@ -117,7 +134,7 @@ impl Default for LauncherConfig {
             channel: ReleaseChannel::Stable,
             launch_via: LaunchVia::App,
             discord_dir: String::new(),
-            close_discord_on_exit: true,
+            restart_discord_on_quit: true,
         }
     }
 }
@@ -125,11 +142,13 @@ impl Default for LauncherConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DeletedStyle {
-    /// Texte en rouge (bloc ```ansi```), comme le MessageLogger de Vencord.
+    /// Original text in a card with a red bar (no code block).
+    Embed,
+    /// Red text in an ```ansi``` code block.
     Ansi,
-    /// Contenu d'origine + ligne `-# 🗑️ message supprimé`.
+    /// Original text followed by a small "deleted" line.
     Subtext,
-    /// Contenu dans un bloc ```diff``` (lignes préfixées par `-`).
+    /// ```diff``` code block.
     Diff,
 }
 
@@ -139,17 +158,19 @@ pub struct MessageLoggerConfig {
     pub enabled: bool,
     pub log_edits: bool,
     pub log_deletes: bool,
-    /// N'enregistre pas tes propres messages (tu peux toujours supprimer les tiens).
+    /// Do not log your own messages (you can still delete yours).
     pub ignore_self: bool,
     pub ignore_bots: bool,
-    /// Enregistre aussi les messages des serveurs (sinon MP et groupes seulement).
+    /// Also log server messages (otherwise DMs and group DMs only).
     pub log_guilds: bool,
     pub deleted_style: DeletedStyle,
-    /// Nombre maximum d'anciennes versions affichées sous un message modifié.
+    /// Tint images of deleted messages in red.
+    pub tint_deleted_attachments: bool,
+    /// Maximum number of previous versions shown under an edited message.
     pub max_history: usize,
-    /// Durée de conservation des messages ni modifiés ni supprimés.
+    /// How long messages that were never edited or deleted are kept.
     pub retention_days: u32,
-    /// Durée de conservation des messages modifiés ou supprimés.
+    /// How long edited or deleted messages are kept.
     pub log_retention_days: u32,
     pub ignored_channels: Vec<String>,
     pub ignored_guilds: Vec<String>,
@@ -164,7 +185,8 @@ impl Default for MessageLoggerConfig {
             ignore_self: true,
             ignore_bots: false,
             log_guilds: true,
-            deleted_style: DeletedStyle::Ansi,
+            deleted_style: DeletedStyle::Embed,
+            tint_deleted_attachments: true,
             max_history: 5,
             retention_days: 14,
             log_retention_days: 180,
@@ -174,14 +196,24 @@ impl Default for MessageLoggerConfig {
     }
 }
 
+impl MessageLoggerConfig {
+    pub fn is_channel_ignored(&self, channel_id: u64) -> bool {
+        self.ignored_channels.iter().any(|c| c.trim() == channel_id.to_string())
+    }
+
+    pub fn is_guild_ignored(&self, guild_id: u64) -> bool {
+        self.ignored_guilds.iter().any(|g| g.trim() == guild_id.to_string())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AttachmentsConfig {
-    /// Garde une copie des pièces jointes affichées pour les revoir après suppression.
+    /// Keep a copy of attachments so they stay visible once deleted.
     pub cache: bool,
-    /// Télécharge tout de suite les pièces jointes reçues en MP et en groupe.
+    /// Download DM and group DM attachments as soon as they arrive.
     pub prefetch_dms: bool,
-    /// Pareil pour les serveurs (gourmand).
+    /// Same for servers (uses more disk space).
     pub prefetch_guilds: bool,
     pub max_file_mb: u64,
     pub max_cache_mb: u64,
@@ -189,13 +221,7 @@ pub struct AttachmentsConfig {
 
 impl Default for AttachmentsConfig {
     fn default() -> Self {
-        Self {
-            cache: true,
-            prefetch_dms: true,
-            prefetch_guilds: false,
-            max_file_mb: 25,
-            max_cache_mb: 2048,
-        }
+        Self { cache: true, prefetch_dms: true, prefetch_guilds: false, max_file_mb: 25, max_cache_mb: 2048 }
     }
 }
 
@@ -211,36 +237,27 @@ impl Default for SilentTypingConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum MutualGroupsFormat {
-    /// Mentions de salon cliquables (`<#id>`).
-    Mentions,
-    /// Liens masqués vers le groupe.
-    Links,
-    /// Noms en texte simple.
-    Text,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
-pub struct MutualGroupsConfig {
-    pub enabled: bool,
-    pub format: MutualGroupsFormat,
+pub struct TypingIndicatorConfig {
+    /// Show "✍️ typing…" in the DM list when someone is typing to you.
+    pub dms: bool,
+    /// Put ✍️ before a group DM name when someone is typing in it.
+    pub groups: bool,
 }
 
-impl Default for MutualGroupsConfig {
+impl Default for TypingIndicatorConfig {
     fn default() -> Self {
-        Self { enabled: true, format: MutualGroupsFormat::Mentions }
+        Self { dms: true, groups: true }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PlatformStyle {
-    /// Icônes juste après le pseudo (messages, liste des MP, membres).
+    /// Icons right after the name (messages, DM list, member list).
     Name,
-    /// Icônes au début du statut personnalisé.
+    /// Icons at the start of the custom status.
     Status,
     Both,
 }
@@ -248,7 +265,7 @@ pub enum PlatformStyle {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PlatformIndicatorsConfig {
-    /// Affiche 💻 / 📱 / 🌐 / 🎮 selon les appareils connectés.
+    /// Show 💻 / 📱 / 🌐 / 🎮 for the devices people are using.
     pub enabled: bool,
     pub style: PlatformStyle,
 }
@@ -269,49 +286,59 @@ impl PlatformIndicatorsConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct TypingIndicatorConfig {
-    /// Affiche « ✍️ écrit… » dans la liste des MP quand quelqu'un t'écrit.
-    pub dms: bool,
-    /// Ajoute ✍️ devant le nom d'un groupe quand quelqu'un y écrit.
-    pub groups: bool,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MutualGroupsFormat {
+    /// Clickable channel mentions (`<#id>`).
+    Mentions,
+    /// Masked links to the group.
+    Links,
+    /// Plain names.
+    Text,
 }
 
-impl Default for TypingIndicatorConfig {
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MutualGroupsConfig {
+    pub enabled: bool,
+    pub format: MutualGroupsFormat,
+    /// Groups listed before "… and N more".
+    pub max_listed: usize,
+}
+
+impl Default for MutualGroupsConfig {
     fn default() -> Self {
-        Self { dms: true, groups: true }
+        Self { enabled: true, format: MutualGroupsFormat::Mentions, max_listed: 10 }
     }
 }
 
+const HEADER: &str = "\
+# cinder configuration.
+# Most options can be toggled from the tray icon menu.
+# Changes made here are applied the next time cinder starts.
+
+";
+
 impl Config {
-    /// Lit la config, ou l'écrit avec les valeurs par défaut si elle n'existe pas.
+    /// Reads the config, or writes the defaults if it does not exist.
     pub fn load_or_create(path: &Path) -> Result<Self> {
         if path.exists() {
-            let text = std::fs::read_to_string(path)
-                .with_context(|| format!("lecture de {}", path.display()))?;
-            let cfg: Config = toml::from_str(&text)
-                .with_context(|| format!("config invalide : {}", path.display()))?;
+            let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+            let cfg: Config = toml::from_str(&text).with_context(|| format!("invalid config: {}", path.display()))?;
             Ok(cfg)
         } else {
             let cfg = Config::default();
-            std::fs::write(path, cfg.to_toml()?)
-                .with_context(|| format!("écriture de {}", path.display()))?;
+            cfg.save(path)?;
             Ok(cfg)
         }
     }
 
+    pub fn save(&self, path: &Path) -> Result<()> {
+        let text = format!("{HEADER}{}", self.to_toml()?);
+        std::fs::write(path, text).with_context(|| format!("writing {}", path.display()))
+    }
+
     pub fn to_toml(&self) -> Result<String> {
         Ok(toml::to_string_pretty(self)?)
-    }
-}
-
-impl MessageLoggerConfig {
-    pub fn is_channel_ignored(&self, channel_id: u64) -> bool {
-        self.ignored_channels.iter().any(|c| c.trim() == channel_id.to_string())
-    }
-
-    pub fn is_guild_ignored(&self, guild_id: u64) -> bool {
-        self.ignored_guilds.iter().any(|g| g.trim() == guild_id.to_string())
     }
 }

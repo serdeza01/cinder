@@ -1,11 +1,11 @@
-//! Oublier l'historique du message logger.
+//! Forgetting the message logger history, and `!cinder` chat commands.
 //!
-//! Phoenix ne permet pas d'ajouter une entrée au clic droit. À la place :
-//! - réagir 🗑️ à un message supprimé ou modifié l'oublie (la réaction n'est
-//!   jamais envoyée à Discord) ;
-//! - `!cinder clear` oublie tout l'historique du salon, `!cinder clear all`
-//!   celui de partout. Le message n'est jamais envoyé : Phoenix affiche la
-//!   réponse de cinder quelques secondes, puis elle disparaît.
+//! Phoenix's right-click menu cannot be extended. Instead:
+//! - reacting 🗑️ to a deleted or edited message forgets it (the reaction is
+//!   never sent to Discord);
+//! - `!cinder clear` forgets the history of the current chat, `!cinder clear all`
+//!   the history everywhere. The message is never sent: Phoenix shows cinder's
+//!   answer for a few seconds, then it disappears.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -21,8 +21,19 @@ use crate::util::snowflake;
 
 const DISCORD_EPOCH_MS: u64 = 1_420_070_400_000;
 const PREFIX: &str = "!cinder";
-/// Temps d'affichage de la réponse d'une commande.
-const REPLY_TTL: Duration = Duration::from_secs(6);
+/// How long the answer to a command stays on screen.
+const REPLY_TTL: Duration = Duration::from_secs(12);
+
+pub const HELP: &str = "\
+**cinder** is running. What it does:
+• Deleted messages stay visible (red card), edited ones show their previous versions in grey.
+• React 🗑️ to a deleted or edited message to forget it.
+• `!cinder clear` forgets the history of this chat, `!cinder clear all` the history everywhere.
+• Your typing indicator is hidden from others.
+• ✍️ shows who is typing in your DM list.
+• 💻 📱 🌐 🎮 after a name show which devices someone is using.
+• Profiles list the group DMs you share.
+-# Turn mods on or off from the cinder icon near the clock. This message is only visible to you.";
 
 pub fn is_trash_emoji(emoji: &str) -> bool {
     emoji.trim_end_matches('\u{fe0f}') == "🗑"
@@ -33,7 +44,7 @@ pub fn is_command(content: &str) -> bool {
     c == PREFIX || c.starts_with("!cinder ")
 }
 
-/// Remet le message tel que Discord le connaît dans l'affichage de Phoenix.
+/// Puts the message back in Phoenix's view as Discord knows it.
 fn refresh_view(app: &App, stored: &Stored) {
     let mut d = json!({ "id": stored.id.to_string(), "channel_id": stored.channel_id.to_string() });
     if let Some(guild) = stored.json.get("guild_id").filter(|g| !g.is_null()) {
@@ -55,7 +66,7 @@ fn refresh_view(app: &App, stored: &Stored) {
     }
 }
 
-/// Oublie un message s'il a un historique (supprimé ou modifié).
+/// Forgets a message if it has a history (deleted or edited).
 pub fn forget_message(app: &App, id: u64) -> Result<bool> {
     let Some(stored) = app.store.get(id)? else { return Ok(false) };
     if !stored.deleted && app.store.history(id)?.is_empty() {
@@ -63,11 +74,11 @@ pub fn forget_message(app: &App, id: u64) -> Result<bool> {
     }
     app.store.forget(id)?;
     refresh_view(app, &stored);
-    info!("🧹 historique d'un message oublié (salon {})", stored.channel_id);
+    info!("🧹 history of a message forgotten (channel {})", stored.channel_id);
     Ok(true)
 }
 
-/// Retire la réaction 🗑️ que Phoenix a ajoutée de lui-même à l'écran.
+/// Removes the 🗑️ reaction that Phoenix added on screen by itself.
 pub fn remove_own_reaction(app: &App, channel_id: u64, message_id: u64, emoji: &str) {
     let Some(me) = app.self_id() else { return };
     app.inject(
@@ -83,53 +94,46 @@ pub fn remove_own_reaction(app: &App, channel_id: u64, message_id: u64, emoji: &
     );
 }
 
-fn forget_all(app: &App, channel: Option<u64>) -> Result<usize> {
+/// Forgets every deleted or edited message (of one chat, or everywhere).
+pub fn forget_all(app: &App, channel: Option<u64>) -> Result<usize> {
     let list = app.store.logged(channel, 5000)?;
     for (stored, _) in &list {
         app.store.forget(stored.id)?;
         refresh_view(app, stored);
     }
+    info!("🧹 {} message(s) forgotten", list.len());
     Ok(list.len())
 }
 
-/// Exécute une commande `!cinder …` et renvoie le texte de la réponse.
+/// Runs a `!cinder …` command and returns the answer.
 pub fn run(app: &App, channel_id: u64, content: &str) -> Result<String> {
     let args: Vec<String> = content.split_whitespace().skip(1).map(str::to_lowercase).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     Ok(match args.as_slice() {
-        ["clear"] | ["clear", "salon"] => {
+        ["clear"] => {
             let n = forget_all(app, Some(channel_id))?;
-            info!("🧹 !cinder clear : {n} message(s) oublié(s)");
-            format!("🧹 cinder : {n} message(s) supprimé(s) ou modifié(s) oublié(s) dans ce salon.")
+            format!("🧹 cinder forgot {n} deleted or edited message(s) in this chat.")
         }
-        ["clear", "all"] | ["clear", "tout"] => {
+        ["clear", "all"] => {
             let n = forget_all(app, None)?;
-            info!("🧹 !cinder clear all : {n} message(s) oublié(s)");
-            format!("🧹 cinder : {n} message(s) supprimé(s) ou modifié(s) oublié(s) partout.")
+            format!("🧹 cinder forgot {n} deleted or edited message(s) everywhere.")
         }
-        _ => "cinder : `!cinder clear` oublie l'historique de ce salon, `!cinder clear all` celui de partout. \
-              Réagis 🗑️ à un message pour oublier juste celui-là."
-            .to_string(),
+        _ => HELP.to_string(),
     })
 }
 
 fn next_snowflake() -> u64 {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(DISCORD_EPOCH_MS);
+    let ms = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(DISCORD_EPOCH_MS);
     ((ms.saturating_sub(DISCORD_EPOCH_MS)) << 22) | (COUNTER.fetch_add(1, Ordering::Relaxed) & 0x3f_ffff)
 }
 
 fn now_rfc3339() -> String {
-    time::OffsetDateTime::now_utc()
-        .format(&time::format_description::well_known::Rfc3339)
-        .unwrap_or_default()
+    time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).unwrap_or_default()
 }
 
-/// Message renvoyé à Phoenix à la place de l'envoi : il affiche la réponse de
-/// cinder, puis disparaît au bout de quelques secondes.
+/// Message returned to Phoenix instead of sending: it shows cinder's answer,
+/// then disappears after a few seconds.
 pub fn reply(app: &Arc<App>, channel_id: u64, text: &str, nonce: Value) -> Value {
     let id = next_snowflake();
     let author = {
@@ -177,7 +181,7 @@ mod tests {
         assert!(is_command("!cinder clear"));
         assert!(is_command("  !cinder"));
         assert!(!is_command("!cinderella"));
-        assert!(!is_command("salut !cinder"));
+        assert!(!is_command("hello !cinder"));
     }
 
     #[test]
@@ -190,11 +194,12 @@ mod tests {
         app.store.observe(&msg("3", "c")).unwrap();
         app.store.mark_deleted(3).unwrap();
 
-        assert!(!forget_message(&app, 1).unwrap(), "message sans historique");
+        assert!(!forget_message(&app, 1).unwrap(), "message without history");
         assert!(forget_message(&app, 2).unwrap());
         assert!(app.store.history(2).unwrap().is_empty());
         assert_eq!(app.store.logged(Some(10), 100).unwrap().len(), 1);
-        assert_eq!(run(&app, 10, "!cinder clear").unwrap().contains("1 message"), true);
+        assert!(run(&app, 10, "!cinder clear").unwrap().contains("1 deleted"));
         assert!(app.store.logged(None, 100).unwrap().is_empty());
+        assert!(run(&app, 10, "!cinder").unwrap().contains("cinder"));
     }
 }

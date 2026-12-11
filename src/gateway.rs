@@ -1,10 +1,10 @@
-//! Relais du WebSocket gateway entre Phoenix et Discord.
+//! Gateway WebSocket relay between Phoenix and Discord.
 //!
-//! Phoenix ↔ (WebSocket serveur) cinder (WebSocket client) ↔ gateway.discord.gg
+//! Phoenix ↔ (WebSocket server) cinder (WebSocket client) ↔ gateway.discord.gg
 //!
-//! Le sens Discord → Phoenix est décompressé, passé aux plugins puis
-//! recompressé avec le même algorithme. Le sens Phoenix → Discord est relayé
-//! tel quel.
+//! The Discord → Phoenix direction is decompressed, passed to the plugins and
+//! compressed again with the same algorithm. The Phoenix → Discord direction
+//! is relayed as is.
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -45,7 +45,7 @@ fn ws_config() -> WebSocketConfig {
     cfg
 }
 
-/// En-têtes du client recopiés vers Discord (on ne négocie ni extension ni sous-protocole).
+/// Client headers copied to Discord (no extension or subprotocol is negotiated).
 fn forward_header(name: &HeaderName) -> bool {
     !matches!(
         name.as_str(),
@@ -67,7 +67,7 @@ pub async fn handle_upgrade(mut req: Request<Incoming>, host: String, app: Arc<A
     let key = req
         .headers()
         .get(header::SEC_WEBSOCKET_KEY)
-        .context("Sec-WebSocket-Key manquant")?
+        .context("missing Sec-WebSocket-Key")?
         .clone();
     let accept = derive_accept_key(key.as_bytes());
 
@@ -76,9 +76,9 @@ pub async fn handle_upgrade(mut req: Request<Incoming>, host: String, app: Arc<A
     let encoding = params.get("encoding").cloned().unwrap_or_else(|| "json".to_string());
     let transparent = encoding != "json" || app.gateway_passthrough.load(Ordering::Relaxed);
     info!(
-        "gateway : connexion à {host} (v={}, encoding={encoding}, compress={compression:?}){}",
+        "gateway: connecting to {host} (v={}, encoding={encoding}, compress={compression:?}){}",
         params.get("v").map(String::as_str).unwrap_or("?"),
-        if transparent { " en mode transparent" } else { "" }
+        if transparent { " in passthrough mode" } else { "" }
     );
 
     let path_and_query = req.uri().path_and_query().map(|p| p.as_str().to_string()).unwrap_or_else(|| "/".into());
@@ -95,10 +95,10 @@ pub async fn handle_upgrade(mut req: Request<Incoming>, host: String, app: Arc<A
         .upstream_tls
         .connect(ServerName::try_from(host.clone())?, tcp)
         .await
-        .context("TLS vers le gateway")?;
+        .context("TLS to the gateway")?;
     let (upstream, _) = tokio_tungstenite::client_async_with_config(upstream_req, tls, Some(ws_config()))
         .await
-        .context("handshake WebSocket vers le gateway")?;
+        .context("WebSocket handshake with the gateway")?;
 
     let on_upgrade = hyper::upgrade::on(&mut req);
     tokio::spawn(async move {
@@ -106,11 +106,11 @@ pub async fn handle_upgrade(mut req: Request<Incoming>, host: String, app: Arc<A
             Ok(upgraded) => {
                 let client = WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, Some(ws_config())).await;
                 match relay(client, upstream, compression, transparent, &app).await {
-                    Ok(()) => info!("gateway : connexion fermée"),
-                    Err(e) => warn!("gateway : {e:#}"),
+                    Ok(()) => info!("gateway: connection closed"),
+                    Err(e) => warn!("gateway: {e:#}"),
                 }
             }
-            Err(e) => warn!("gateway : upgrade impossible : {e}"),
+            Err(e) => warn!("gateway: upgrade failed: {e}"),
         }
     });
 
@@ -122,16 +122,16 @@ pub async fn handle_upgrade(mut req: Request<Incoming>, host: String, app: Arc<A
         .body(empty())?)
 }
 
-/// Transforme les messages Discord → Phoenix.
+/// Transforms the Discord → Phoenix messages.
 struct Pipeline {
     inflate: Inflater,
     deflate: Deflater,
     compression: Compression,
     transparent: bool,
     sent_any: bool,
-    /// Dernier numéro de séquence reçu, réutilisé pour nos événements injectés.
+    /// Last sequence number received, reused for our injected events.
     last_seq: Option<u64>,
-    /// READY/RESUMED reçu : on peut injecter.
+    /// READY/RESUMED received: events can be injected.
     session_ready: bool,
 }
 
@@ -155,7 +155,7 @@ impl Pipeline {
         })
     }
 
-    /// Événement créé par cinder (typing, restauration…).
+    /// Event created by cinder (typing, restore…).
     fn inject(&mut self, t: &str, d: Value) -> Result<Option<Message>> {
         if self.transparent || !self.session_ready {
             return Ok(None);
@@ -177,16 +177,16 @@ impl Pipeline {
             Ok(Some(p)) => p,
             Ok(None) => return Ok(Vec::new()),
             Err(e) if !self.sent_any => {
-                // Rien n'a encore été envoyé à Phoenix : on peut basculer en
-                // mode transparent sans casser son décompresseur.
-                warn!("gateway : décompression impossible ({e}), passage en mode transparent");
+                // Nothing was sent to Phoenix yet: we can switch to passthrough
+                // without breaking its decompressor.
+                warn!("gateway: cannot decompress ({e}), switching to passthrough");
                 app.gateway_passthrough.store(true, Ordering::Relaxed);
                 self.transparent = true;
                 return Ok(vec![msg]);
             }
             Err(e) => {
                 app.gateway_passthrough.store(true, Ordering::Relaxed);
-                return Err(e.context("décompression du gateway"));
+                return Err(e.context("gateway decompression"));
             }
         };
 
@@ -249,7 +249,7 @@ where
                                 client_tx.send(out).await?;
                             }
                             if pipeline.session_ready && !registered {
-                                // Cette connexion devient la cible des événements injectés.
+                                // This connection becomes the target of injected events.
                                 *app.injector.lock().unwrap() = Some(inject_tx.clone());
                                 registered = true;
                             }
@@ -275,7 +275,7 @@ where
         r = to_discord => r,
         r = to_phoenix => r,
     };
-    // Cette connexion est fermée : on n'y injecte plus rien.
+    // This connection is closed: nothing is injected into it anymore.
     let mut injector = app.injector.lock().unwrap();
     if injector.as_ref().is_some_and(|tx| tx.same_channel(&inject_tx)) {
         *injector = None;

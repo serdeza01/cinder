@@ -1,12 +1,12 @@
-//! Indicateur d'appareil (PC / mobile / web / console), façon PlatformIndicators.
+//! Device indicators (desktop / mobile / web / console), like PlatformIndicators.
 //!
-//! Phoenix n'a pas d'emplacement pour une icône : selon la config, les icônes
-//! sont ajoutées juste après le pseudo (`global_name` des objets utilisateur
-//! envoyés à Phoenix) et/ou au début du statut personnalisé.
+//! Phoenix has no spot for an icon: depending on the config, icons are added
+//! right after the name (`global_name` of the user objects sent to Phoenix)
+//! and/or at the start of the custom status.
 //!
-//! On garde une copie propre (sans icônes) des présences et des utilisateurs :
-//! quand quelqu'un change d'appareil ou se déconnecte, Phoenix reçoit son nom
-//! d'origine avec les bonnes icônes.
+//! A clean copy (without icons) of presences and users is kept: when someone
+//! switches device or goes offline, Phoenix gets their original name with the
+//! right icons.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -17,10 +17,10 @@ use crate::state::{App, Session};
 use crate::util::snowflake;
 
 const CUSTOM_STATUS: u64 = 4;
-/// Nombre maximum de présences renvoyées d'un coup au démarrage.
+/// Maximum number of presences sent at once on startup.
 const SYNC_LIMIT: usize = 1500;
 
-/// Icônes des appareils connectés, dans l'ordre PC, mobile, web, console.
+/// Icons of the connected devices: desktop, mobile, web, console.
 pub fn platform_icons(client_status: &Value) -> String {
     let mut icons = String::new();
     for (key, icon) in [("desktop", "💻"), ("mobile", "📱"), ("web", "🌐"), ("embedded", "🎮")] {
@@ -35,7 +35,7 @@ pub fn platform_icons(client_status: &Value) -> String {
     icons
 }
 
-/// Icônes à afficher pour une présence (vide si hors ligne).
+/// Icons to show for a presence (empty when offline).
 fn presence_icons(p: &Value) -> String {
     match p["status"].as_str().unwrap_or("offline") {
         "offline" | "invisible" => String::new(),
@@ -58,14 +58,14 @@ fn now_ms() -> u64 {
         .unwrap_or_default()
 }
 
-/// Mémorise un objet utilisateur complet (avec `username`), tel que reçu.
+/// Remembers a full user object (with `username`), as received.
 fn remember_user(s: &mut Session, user: &Value) {
     if let (Some(id), true) = (snowflake(&user["id"]), user.get("username").is_some_and(Value::is_string)) {
         s.users_full.insert(id, user.clone());
     }
 }
 
-/// Ajoute les icônes après le nom affiché (`global_name`, ou à défaut `username`).
+/// Adds the icons after the display name (`global_name`, or `username`).
 fn decorate_user_name(user: &mut Value, icons: &str) -> bool {
     if icons.is_empty() {
         return false;
@@ -80,11 +80,11 @@ fn decorate_user_name(user: &mut Value, icons: &str) -> bool {
     true
 }
 
-/// Ajoute « ✍️ écrit… » et/ou les icônes devant le statut personnalisé.
+/// Adds "✍️ typing…" and/or the icons before the custom status.
 pub fn decorate_status(p: &mut Value, typing: bool, icons: &str) -> bool {
     let mut prefix = String::new();
     if typing {
-        prefix.push_str("✍️ écrit…");
+        prefix.push_str("✍️ typing…");
     }
     if !icons.is_empty() {
         if !prefix.is_empty() {
@@ -122,14 +122,14 @@ pub fn decorate_status(p: &mut Value, typing: bool, icons: &str) -> bool {
     true
 }
 
-/// Est-ce que `user` écrit en ce moment dans un MP (pas un groupe) ?
+/// Is `user` currently typing in a DM (not a group DM)?
 pub fn is_typing_in_dm(s: &Session, user: u64) -> bool {
     s.typing
         .iter()
         .any(|(channel, users)| !s.group_dms.contains_key(channel) && users.contains_key(&user))
 }
 
-/// Décore une présence (objet avec `status` et `client_status`).
+/// Decorates a presence (object with `status` and `client_status`).
 fn handle_presence(s: &mut Session, cfg: &PlatformIndicatorsConfig, p: &mut Value) -> bool {
     let Some(uid) = presence_user_id(p) else { return false };
     if Some(uid) == s.self_id {
@@ -141,8 +141,8 @@ fn handle_presence(s: &mut Session, cfg: &PlatformIndicatorsConfig, p: &mut Valu
     let mut changed = false;
 
     if cfg.on_name() && p.get("user").is_some_and(Value::is_object) {
-        // Objet utilisateur partiel ({id}) : on le complète avec la copie
-        // connue pour que Phoenix reçoive aussi le nom (avec ou sans icônes).
+        // Partial user object ({id}): complete it with the known copy so
+        // that Phoenix also gets the name (with or without icons).
         if p["user"].get("username").is_none() {
             if let Some(full) = s.users_full.get(&uid) {
                 p["user"] = full.clone();
@@ -174,7 +174,7 @@ fn walk(s: &mut Session, cfg: &PlatformIndicatorsConfig, v: &mut Value) -> usize
         return usize::from(handle_presence(s, cfg, v));
     }
     if is_member(v) {
-        // Membre de la liste des membres : sa présence d'abord, puis son nom.
+        // Member list item: its presence first, then its name.
         remember_user(s, &v["user"]);
         let mut n = walk(s, cfg, &mut v["presence"]);
         let Some(uid) = snowflake(&v["user"]["id"]) else { return n };
@@ -199,16 +199,17 @@ fn walk(s: &mut Session, cfg: &PlatformIndicatorsConfig, v: &mut Value) -> usize
     }
 }
 
-/// Parcourt un événement, mémorise et décore toutes les présences et membres.
-/// Renvoie le nombre d'éléments modifiés.
+/// Walks an event, remembers and decorates every presence and member.
+/// Returns the number of changed items.
 pub fn decorate_all(app: &App, v: &mut Value) -> usize {
     let mut s = app.session.lock().unwrap();
-    walk(&mut s, &app.cfg.platform_indicators, v)
+    walk(&mut s, &app.cfg().platform_indicators, v)
 }
 
-/// Auteur d'un message (et son pseudo de serveur) : icônes après le nom.
+/// Author of a message (and their server nickname): icons after the name.
 pub fn decorate_message_author(app: &App, msg: &mut Value) -> bool {
-    let cfg = &app.cfg.platform_indicators;
+    let cfg = app.cfg().platform_indicators.clone();
+    let cfg = &cfg;
     if !cfg.on_name() {
         return false;
     }
@@ -230,7 +231,7 @@ pub fn decorate_message_author(app: &App, msg: &mut Value) -> bool {
     changed
 }
 
-/// Mémorise les utilisateurs d'une liste de salons privés (destinataires).
+/// Remembers the users of a private channel list (recipients).
 pub fn remember_recipients(app: &App, channels: &[Value]) {
     let mut s = app.session.lock().unwrap();
     for c in channels {
@@ -242,9 +243,10 @@ pub fn remember_recipients(app: &App, channels: &[Value]) {
     }
 }
 
-/// Présence à envoyer à Phoenix pour `user` (nom avec icônes, statut, typing).
+/// Presence to send to Phoenix for `user` (name with icons, status, typing).
 pub fn presence_event(app: &App, user: u64) -> Value {
-    let cfg = &app.cfg.platform_indicators;
+    let cfg = app.cfg().platform_indicators.clone();
+    let cfg = &cfg;
     let s = app.session.lock().unwrap();
     let typing = is_typing_in_dm(&s, user);
     let known = s.presences.get(&user);
@@ -271,11 +273,23 @@ pub fn presence_event(app: &App, user: u64) -> Value {
     p
 }
 
-/// Renvoie à Phoenix la présence (avec le nom décoré) des gens connectés dont on
-/// connaît l'objet utilisateur : sans ça, la liste des MP n'aurait les icônes
-/// qu'au prochain changement de statut de chacun.
+/// Sends Phoenix the presence (with the decorated name) of online people whose
+/// user object is known: without this, the DM list would only get icons on
+/// each person's next status change.
 pub fn sync_names(app: &App) {
-    if !app.cfg.platform_indicators.on_name() || app.injector.lock().unwrap().is_none() {
+    if app.cfg().platform_indicators.on_name() {
+        push_names(app);
+    }
+}
+
+/// After the device indicators are turned on or off from the tray menu: sends
+/// every known online person again, with or without icons.
+pub fn refresh_names(app: &App) {
+    push_names(app);
+}
+
+fn push_names(app: &App) {
+    if app.injector.lock().unwrap().is_none() {
         return;
     }
     let users: Vec<u64> = {
@@ -291,7 +305,7 @@ pub fn sync_names(app: &App) {
         app.inject("PRESENCE_UPDATE", presence_event(app, *user));
     }
     if !users.is_empty() {
-        tracing::debug!("indicateur d'appareil : {} nom(s) mis à jour", users.len());
+        tracing::debug!("device indicators: {} name(s) updated", users.len());
     }
 }
 
@@ -314,7 +328,7 @@ mod tests {
         assert!(handle_presence(&mut s, &cfg(PlatformStyle::Name), &mut p));
         assert_eq!(p["user"]["global_name"], "Cacaplyn 📱");
         assert!(p["activities"].as_array().unwrap().is_empty());
-        // La copie gardée reste propre.
+        // The kept copy stays clean.
         assert_eq!(s.users_full[&2]["global_name"], "Cacaplyn");
     }
 
@@ -346,10 +360,10 @@ mod tests {
 
     #[test]
     fn typing_creates_custom_status() {
-        let mut p = json!({"user": {"id": "2"}, "status": "dnd", "client_status": {"web": "dnd"}, "activities": [{"type": 0, "name": "Jeu"}]});
+        let mut p = json!({"user": {"id": "2"}, "status": "dnd", "client_status": {"web": "dnd"}, "activities": [{"type": 0, "name": "Game"}]});
         assert!(decorate_status(&mut p, true, ""));
-        assert_eq!(p["activities"][0]["state"], "✍️ écrit…");
-        assert_eq!(p["activities"][1]["name"], "Jeu");
+        assert_eq!(p["activities"][0]["state"], "✍️ typing…");
+        assert_eq!(p["activities"][1]["name"], "Game");
     }
 
     #[test]
@@ -357,16 +371,16 @@ mod tests {
         let app = App::for_tests();
         app.session.lock().unwrap().self_id = Some(1);
         let mut ev = json!({"ops": [{"op": "SYNC", "items": [
-            {"member": {"nick": "Le boss", "user": {"id": "2", "username": "bob", "global_name": "Bob"},
+            {"member": {"nick": "The boss", "user": {"id": "2", "username": "bob", "global_name": "Bob"},
                         "presence": {"user": {"id": "2"}, "status": "online", "client_status": {"desktop": "online"}, "activities": []}}},
-            {"member": {"nick": null, "user": {"id": "1", "username": "moi"},
+            {"member": {"nick": null, "user": {"id": "1", "username": "me"},
                         "presence": {"user": {"id": "1"}, "status": "online", "client_status": {"desktop": "online"}, "activities": []}}}
         ]}]});
         assert!(decorate_all(&app, &mut ev) > 0);
         let items = &ev["ops"][0]["items"];
         assert_eq!(items[0]["member"]["user"]["global_name"], "Bob 💻");
-        assert_eq!(items[0]["member"]["nick"], "Le boss 💻");
-        assert_eq!(items[1]["member"]["user"]["username"], "moi");
+        assert_eq!(items[0]["member"]["nick"], "The boss 💻");
+        assert_eq!(items[1]["member"]["user"]["username"], "me");
         assert!(items[1]["member"]["user"].get("global_name").is_none());
     }
 

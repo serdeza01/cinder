@@ -1,5 +1,5 @@
-//! Requêtes HTTPS déchiffrées : relais vers Discord, avec les modifications
-//! des plugins sur quelques routes.
+//! Decrypted HTTPS requests: relayed to Discord, with the plugins' changes on
+//! a few routes.
 
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -14,7 +14,7 @@ use http_body_util::{BodyExt, Full, StreamBody};
 use hyper::body::{Frame, Incoming};
 use tracing::{debug, info, warn};
 
-use crate::cdn_cache::AttachmentKey;
+use crate::cdn_cache::{self, AttachmentKey};
 use crate::plugins::{commands, message_logger, mutual_groups, silent_typing};
 use crate::state::App;
 use crate::util::percent_decode;
@@ -23,9 +23,7 @@ pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 pub type Body = UnsyncBoxBody<Bytes, BoxError>;
 
 pub fn full(bytes: impl Into<Bytes>) -> Body {
-    Full::new(bytes.into())
-        .map_err(|never: Infallible| -> BoxError { match never {} })
-        .boxed_unsync()
+    Full::new(bytes.into()).map_err(|never: Infallible| -> BoxError { match never {} }).boxed_unsync()
 }
 
 pub fn empty() -> Body {
@@ -71,8 +69,12 @@ impl Route {
             let id = |s: &str| s.parse::<u64>().ok();
             return match (method.as_str(), segs.as_slice()) {
                 ("POST", ["channels", c, "typing"]) => id(c).map_or(Route::Other, |channel_id| Route::Typing { channel_id }),
-                ("GET", ["channels", c, "messages"]) => id(c).map_or(Route::Other, |channel_id| Route::MessageList { channel_id }),
-                ("POST", ["channels", c, "messages"]) => id(c).map_or(Route::Other, |channel_id| Route::SendMessage { channel_id }),
+                ("GET", ["channels", c, "messages"]) => {
+                    id(c).map_or(Route::Other, |channel_id| Route::MessageList { channel_id })
+                }
+                ("POST", ["channels", c, "messages"]) => {
+                    id(c).map_or(Route::Other, |channel_id| Route::SendMessage { channel_id })
+                }
                 ("PUT", ["channels", c, "messages", m, "reactions", emoji, "@me"]) => match (id(c), id(m)) {
                     (Some(channel_id), Some(message_id)) => {
                         Route::Reaction { channel_id, message_id, emoji: percent_decode(emoji) }
@@ -91,11 +93,12 @@ impl Route {
         Route::Other
     }
 
-    /// Routes dont on réécrit la réponse JSON (on demande alors une réponse non compressée).
+    /// Routes whose JSON response is rewritten (an uncompressed response is then requested).
     fn rewrites_json(&self, app: &App) -> bool {
+        let cfg = app.cfg();
         match self {
-            Route::MessageList { .. } => app.cfg.message_logger.enabled,
-            Route::Profile { .. } => app.cfg.mutual_groups.enabled,
+            Route::MessageList { .. } => cfg.message_logger.enabled,
+            Route::Profile { .. } => cfg.mutual_groups.enabled,
             _ => false,
         }
     }
@@ -134,7 +137,7 @@ pub async fn handle(req: Request<Incoming>, host: String, app: Arc<App>) -> Resu
         }
     }
 
-    // Réaction 🗑️ sur un message avec historique : on l'oublie, rien ne part chez Discord.
+    // 🗑️ reaction on a message with a history: forget it, nothing goes to Discord.
     if let Route::Reaction { channel_id, message_id, emoji } = &route {
         if commands::is_trash_emoji(emoji) {
             match commands::forget_message(&app, *message_id) {
@@ -143,7 +146,7 @@ pub async fn handle(req: Request<Incoming>, host: String, app: Arc<App>) -> Resu
                     return Ok(Response::builder().status(StatusCode::NO_CONTENT).body(empty())?);
                 }
                 Ok(false) => {}
-                Err(e) => warn!("oubli d'un message : {e:#}"),
+                Err(e) => warn!("forgetting a message: {e:#}"),
             }
         }
     }
@@ -151,14 +154,23 @@ pub async fn handle(req: Request<Incoming>, host: String, app: Arc<App>) -> Resu
     let rewrite = route.rewrites_json(&app);
     let body_bytes = body.collect().await?.to_bytes();
 
-    // Commande `!cinder …` : exécutée ici, jamais envoyée à Discord.
+    // `!cinder …` command: handled here, never sent to Discord.
     if let Route::SendMessage { channel_id } = route {
         if let Some(resp) = run_command(&app, channel_id, &parts.headers, &body_bytes)? {
             return Ok(resp);
         }
     }
-    let path_and_query = parts.uri.path_and_query().map(|p| p.as_str()).unwrap_or("/");
-    let url = format!("https://{host}{path_and_query}");
+
+    // Attachments of deleted messages carry a marker: it is removed before
+    // going to Discord, and the image is tinted red on the way back.
+    let (upstream_query, deleted_attachment) = match route {
+        Route::Attachment(_) => cdn_cache::strip_marker(query.as_deref()),
+        _ => (query.clone(), false),
+    };
+    let url = match &upstream_query {
+        Some(q) => format!("https://{host}{path}?{q}"),
+        None => format!("https://{host}{path}"),
+    };
 
     let mut upstream_req = app.http.request(parts.method.clone(), &url);
     for (name, value) in parts.headers.iter() {
@@ -177,7 +189,11 @@ pub async fn handle(req: Request<Incoming>, host: String, app: Arc<App>) -> Resu
         upstream_req = upstream_req.body(body_bytes);
     }
 
-    let upstream = match upstream_req.send().await {
+    let sent = upstream_req.send().await;
+    if let (Route::Attachment(key), true) = (&route, deleted_attachment) {
+        return serve_deleted_attachment(&app, key, sent.ok()).await;
+    }
+    let upstream = match sent {
         Ok(resp) => resp,
         Err(e) => {
             if let Route::Attachment(key) = &route {
@@ -189,12 +205,6 @@ pub async fn handle(req: Request<Incoming>, host: String, app: Arc<App>) -> Resu
         }
     };
     let status = upstream.status();
-    if let Route::Profile { user_id } = &route {
-        debug!(
-            "profil {user_id} : HTTP {status}, encodage {:?}",
-            upstream.headers().get(header::CONTENT_ENCODING)
-        );
-    }
 
     match &route {
         Route::MessageList { channel_id } if rewrite && status.is_success() && !is_encoded(upstream.headers()) => {
@@ -202,36 +212,31 @@ pub async fn handle(req: Request<Incoming>, host: String, app: Arc<App>) -> Resu
             let bytes = upstream.bytes().await?;
             let patched = message_logger::patch_message_list(&app, *channel_id, query.as_deref(), &bytes)
                 .unwrap_or_else(|e| {
-                    warn!("message logger (historique) : {e:#}");
+                    warn!("message logger (history): {e:#}");
                     None
                 });
-            json_response(status, &headers, patched.map(Bytes::from).unwrap_or(bytes))
+            bytes_response(status, &headers, patched.map(Bytes::from).unwrap_or(bytes))
         }
         Route::Profile { user_id } if rewrite && status.is_success() && !is_encoded(upstream.headers()) => {
             let headers = upstream.headers().clone();
             let bytes = upstream.bytes().await?;
             let patched = mutual_groups::patch_profile(&app, *user_id, &bytes).unwrap_or_else(|e| {
-                warn!("groupes en commun : {e:#}");
+                warn!("mutual groups: {e:#}");
                 None
             });
-            json_response(status, &headers, patched.map(Bytes::from).unwrap_or(bytes))
+            bytes_response(status, &headers, patched.map(Bytes::from).unwrap_or(bytes))
         }
         Route::Attachment(key) if app.attachments.enabled() => {
             let cacheable = status == StatusCode::OK
                 && !parts.headers.contains_key(header::RANGE)
                 && !is_encoded(upstream.headers())
-                && upstream
-                    .content_length()
-                    .is_some_and(|len| len <= app.attachments.max_file_bytes());
+                && upstream.content_length().is_some_and(|len| len <= app.attachments.max_file_bytes());
             if cacheable {
                 let headers = upstream.headers().clone();
                 let bytes = upstream.bytes().await?;
-                let ct = headers
-                    .get(header::CONTENT_TYPE)
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or("application/octet-stream");
+                let ct = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("application/octet-stream");
                 if let Err(e) = app.attachments.store(key, ct, &bytes) {
-                    debug!("cache pièce jointe : {e}");
+                    debug!("attachment cache: {e}");
                 }
                 return bytes_response(status, &headers, bytes);
             }
@@ -244,6 +249,34 @@ pub async fn handle(req: Request<Incoming>, host: String, app: Arc<App>) -> Resu
         }
         _ => passthrough(upstream),
     }
+}
+
+/// Attachment of a deleted message: from Discord if still available, otherwise
+/// from the cache, tinted red when it is an image.
+async fn serve_deleted_attachment(app: &App, key: &AttachmentKey, upstream: Option<reqwest::Response>) -> Result<Response<Body>> {
+    let mut found: Option<(String, Vec<u8>)> = None;
+    if let Some(resp) = upstream.filter(|r| r.status() == StatusCode::OK && !is_encoded(r.headers())) {
+        let ct = resp.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("application/octet-stream").to_string();
+        let bytes = resp.bytes().await?.to_vec();
+        if let Err(e) = app.attachments.store(key, &ct, &bytes) {
+            debug!("attachment cache: {e}");
+        }
+        found = Some((ct, bytes));
+    }
+    let Some((ct, bytes)) = found.or_else(|| app.attachments.lookup(key)) else {
+        return Ok(Response::builder().status(StatusCode::NOT_FOUND).body(empty())?);
+    };
+    let tint = app.cfg().message_logger.tint_deleted_attachments && ct.starts_with("image/") && !ct.contains("svg");
+    let (ct, bytes) = match tint.then(|| cdn_cache::tint_red(&bytes)).flatten() {
+        Some(png) => ("image/png".to_string(), png),
+        None => (ct, bytes),
+    };
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, ct)
+        .header(header::CONTENT_LENGTH, bytes.len())
+        .header(header::CACHE_CONTROL, "private, max-age=86400")
+        .body(full(bytes))?)
 }
 
 fn run_command(app: &Arc<App>, channel_id: u64, headers: &HeaderMap, body: &Bytes) -> Result<Option<Response<Body>>> {
@@ -280,7 +313,7 @@ fn is_encoded(headers: &HeaderMap) -> bool {
 
 fn cached_attachment(app: &App, key: &AttachmentKey) -> Option<Response<Body>> {
     let (ct, bytes) = app.attachments.lookup(key)?;
-    info!("🖼️  pièce jointe supprimée servie depuis le cache ({})", key.attachment_id);
+    info!("🖼️  deleted attachment served from the cache ({})", key.attachment_id);
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, ct)
@@ -304,22 +337,14 @@ fn copy_headers(builder: http::response::Builder, headers: &HeaderMap, drop_body
     builder
 }
 
-fn json_response(status: StatusCode, headers: &HeaderMap, body: Bytes) -> Result<Response<Body>> {
-    bytes_response(status, headers, body)
-}
-
 fn bytes_response(status: StatusCode, headers: &HeaderMap, body: Bytes) -> Result<Response<Body>> {
-    let builder = copy_headers(Response::builder().status(status), headers, true)
-        .header(header::CONTENT_LENGTH, body.len());
+    let builder = copy_headers(Response::builder().status(status), headers, true).header(header::CONTENT_LENGTH, body.len());
     Ok(builder.body(full(body))?)
 }
 
 fn passthrough(upstream: reqwest::Response) -> Result<Response<Body>> {
     let builder = copy_headers(Response::builder().status(upstream.status()), upstream.headers(), false);
-    let stream = upstream
-        .bytes_stream()
-        .map_ok(Frame::data)
-        .map_err(|e| -> BoxError { Box::new(e) });
+    let stream = upstream.bytes_stream().map_ok(Frame::data).map_err(|e| -> BoxError { Box::new(e) });
     Ok(builder.body(BodyExt::boxed_unsync(StreamBody::new(stream)))?)
 }
 
@@ -331,10 +356,7 @@ mod tests {
     fn classifies_routes() {
         let get = Method::GET;
         let post = Method::POST;
-        assert_eq!(
-            Route::classify("discord.com", &post, "/api/v9/channels/123/typing", None),
-            Route::Typing { channel_id: 123 }
-        );
+        assert_eq!(Route::classify("discord.com", &post, "/api/v9/channels/123/typing", None), Route::Typing { channel_id: 123 });
         assert_eq!(
             Route::classify("discord.com", &get, "/api/v10/channels/123/messages", Some("limit=50")),
             Route::MessageList { channel_id: 123 }
@@ -349,12 +371,14 @@ mod tests {
             Route::SendMessage { channel_id: 123 }
         );
         assert_eq!(
-            Route::classify("discord.com", &Method::PUT, "/api/v9/channels/1/messages/2/reactions/%F0%9F%97%91%EF%B8%8F/@me", None),
+            Route::classify(
+                "discord.com",
+                &Method::PUT,
+                "/api/v9/channels/1/messages/2/reactions/%F0%9F%97%91%EF%B8%8F/@me",
+                None
+            ),
             Route::Reaction { channel_id: 1, message_id: 2, emoji: "🗑️".to_string() }
         );
-        assert!(matches!(
-            Route::classify("cdn.discordapp.com", &get, "/attachments/1/2/a.png", None),
-            Route::Attachment(_)
-        ));
+        assert!(matches!(Route::classify("cdn.discordapp.com", &get, "/attachments/1/2/a.png", None), Route::Attachment(_)));
     }
 }

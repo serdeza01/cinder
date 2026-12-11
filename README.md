@@ -1,126 +1,109 @@
 # cinder
 
-Mod local pour **Discord Phoenix**, le client Discord natif écrit en Rust. C'est un peu Vencord, mais sans injection : le binaire de Phoenix n'est jamais modifié.
+Mods for **Discord Phoenix**, Discord's new native client written in Rust. Think Vencord, but for Phoenix, and without injecting anything: Phoenix's binary is never touched.
 
-> ⚠️ Les clients modifiés sont contraires aux conditions d'utilisation de Discord. Utilise cinder à tes risques, sur ton propre compte.
+> ⚠️ Client mods are against Discord's Terms of Service. Use cinder at your own risk, on your own account.
 
-## Fonctionnalités
+## Features
 
-| Plugin | Ce qu'il fait |
+| Mod | What it does |
 | --- | --- |
-| **Message logger : modifications** | Les anciennes versions d'un message modifié s'affichent au-dessus, en petit texte gris. |
-| **Message logger : suppressions** | Un message supprimé reste visible, en rouge (bloc ```` ```ansi ````). Ses pièces jointes restent visibles grâce au cache local. |
-| **Typing silencieux** | Personne ne voit « … est en train d'écrire » quand tu écris, en serveur comme en MP. |
-| **Typing dans la liste** | Dans la liste des MP : « ✍️ écrit… » dans le statut de la personne qui t'écrit, et ✍️ devant le nom d'un groupe où quelqu'un écrit. |
-| **Indicateur d'appareil** | 💻 PC, 📱 mobile, 🌐 web, 🎮 console, ajoutés au statut personnalisé (liste des MP, membres, profil). |
-| **Groupes en commun** | Le profil d'une personne liste les groupes privés que vous avez en commun (ajouté à la fin de sa bio). |
+| **Message logger** | Deleted messages stay visible in a red card. Edited messages show their previous versions in small grey text above them. |
+| **Deleted attachments** | Images and files of deleted messages stay visible (kept in a local cache), and deleted images are tinted red. |
+| **Silent typing** | Nobody sees "… is typing" when you type, in servers or DMs. |
+| **Typing indicator** | "✍️ typing…" appears in your DM list when someone is typing to you, and ✍️ before the name of a group DM where someone is typing. |
+| **Device indicators** | 💻 desktop, 📱 mobile, 🌐 web, 🎮 console right after people's names (messages, DM list, member list). |
+| **Mutual groups** | Profiles list the group DMs you share with that person, as clickable links, at the end of their bio. |
 
-> Phoenix dessine son interface en natif (GPUI) : impossible d'y injecter du CSS ou des icônes comme Vencord. cinder passe donc par ce que Discord sait déjà afficher (blocs de code colorés, petit texte, statut personnalisé, nom de groupe).
+Every mod can be turned on or off from the cinder icon near the clock.
 
-Tout est conservé après un redémarrage : les messages supprimés sont réinsérés dans l'historique quand Phoenix le recharge, et les modifications faites pendant que Phoenix était fermé sont détectées.
+### Forgetting the history
 
-## Comment ça marche
+- React 🗑️ to a deleted or edited message: cinder forgets it (the reaction is never sent to Discord).
+- Type `!cinder clear` in a chat to forget its history, or `!cinder clear all` for every chat. `!cinder` alone shows a short help. These commands are never sent to Discord.
+- Or use **Forget all deleted & edited messages** in the tray menu.
 
-Phoenix est en Rust compilé, donc impossible de patcher son code à la volée comme Vencord le fait avec le JavaScript d'Electron. cinder agit donc sur le réseau :
+## Install
+
+1. Download `cinder.exe` from the [Releases](../../releases) page.
+2. Run it and click **Yes**.
+3. Windows asks you to confirm a certificate named *Cinder Local CA (Discord domains only)*: click **Yes**.
+
+That's it. Discord now opens through cinder, from any shortcut, and cinder starts with Windows (in the tray, near the clock).
+
+> **Windows SmartScreen** may warn you because cinder is not signed: click *More info* → *Run anyway*.
+> **Smart App Control**, when enabled, blocks unsigned apps entirely: cinder cannot run while it is on.
+
+## Uninstall
+
+Right-click the cinder icon → **Uninstall cinder…**. Your Discord shortcuts and startup settings are restored, the certificate is removed and Discord restarts without cinder. You can also choose to delete the messages and images cinder kept.
+
+## How it works
+
+Phoenix is compiled native code: unlike the Electron client, there is no JavaScript to patch at runtime. cinder works on the network instead:
 
 ```
-Phoenix ──--proxy-server──▶ cinder (127.0.0.1:47815) ──▶ discord.com / gateway.discord.gg / CDN
-                               │
-                               ├─ gateway : décompresse (zstd/zlib), plugins, recompresse
-                               ├─ API     : /typing bloqué, historique et profils modifiés
-                               └─ CDN     : copie locale des pièces jointes
+Discord Phoenix ──--proxy-server──▶ cinder (127.0.0.1:47815) ──▶ discord.com / gateway / CDN
+                                        │
+                                        ├─ gateway: decompress (zstd/zlib), run the mods, compress again
+                                        ├─ API: typing blocked, message history and profiles changed
+                                        └─ CDN: local copy of attachments, red tint for deleted images
 ```
 
-- cinder lance `phoenix-x.y.z\Discord.exe` avec l'option `--proxy-server` (Phoenix ignore `HTTPS_PROXY` quand il passe par le lanceur Discord). **Seul Phoenix** passe par le proxy : les réglages proxy de Windows ne sont pas modifiés.
-- Le `READY` de Phoenix ne contient pas les salons privés (ils sont dans son cache local). cinder charge donc la liste via `GET /users/@me/channels` en reprenant les en-têtes de Phoenix. Le token reste en mémoire et ne part que vers discord.com.
-- Pour lire le trafic de Phoenix, cinder crée une autorité de certification locale et l'installe pour ton utilisateur Windows. Cette CA porte une **contrainte de noms** : elle ne peut signer que pour `discord.com`, `discord.gg`, `discordapp.com` et `discordapp.net`. Même si sa clé fuitait, elle ne permettrait d'intercepter aucun autre site.
-- Tout autre domaine (voix `*.discord.media`, connexion par QR code, etc.) traverse le proxy sans être déchiffré.
-- Le token et les en-têtes ne sont jamais écrits dans les logs. Les messages enregistrés restent en local (`%APPDATA%\cinder\messages.sqlite`).
-
-## Installation
-
-Prérequis : Windows, Discord Phoenix installé, [Rust](https://rustup.rs) avec les Build Tools C++.
-
-```powershell
-cargo build --release
-.\target\release\cinder.exe install-ca
-```
-
-Windows demande de confirmer l'installation du certificat « Cinder Local CA (domaines Discord uniquement) ».
-
-> Si **Smart App Control** est actif, Windows bloque les exécutables non signés (dont la compilation Rust et `cinder.exe`).
-
-## Utilisation
-
-1. Quitte complètement Phoenix (clic droit sur l'icône près de l'horloge > Quitter).
-2. Lance `cinder.exe` (double-clic ou `cinder run`).
-
-cinder démarre le proxy, lance Phoenix et s'arrête tout seul quand tu fermes Phoenix.
-
-| Commande | Effet |
-| --- | --- |
-| `cinder run` | Proxy + lancement de Phoenix (commande par défaut) |
-| `cinder run --restart` | Ferme Phoenix s'il est ouvert, puis le relance via le proxy |
-| `cinder run --no-launch` | Proxy seul |
-| `cinder -v run` | Logs détaillés (routes et événements, jamais leur contenu) |
-| `cinder config` / `cinder paths` | Affiche la config / les chemins |
-| `cinder uninstall-ca` | Retire le certificat |
+- cinder starts Phoenix with `--proxy-server`: **only Phoenix** goes through cinder. Windows' proxy settings are not changed and no other app is affected. If Phoenix is started without cinder (a `discord://` link, an update…), cinder restarts it through itself.
+- To read Phoenix's traffic, cinder creates a local certificate authority on your PC and installs it for your Windows user. This CA carries a **name constraint**: it can only sign for `discord.com`, `discord.gg`, `discordapp.com` and `discordapp.net`. Even if its key leaked, it could not be used to intercept any other website. Every install generates its own CA.
+- Every other domain (voice servers, QR code login…) goes through cinder without being decrypted.
+- Your token and request headers are never written to the logs. Logged messages stay on your PC (`%APPDATA%\cinder`).
+- Phoenix draws its UI natively, so there is no CSS to inject: cinder relies on what Discord already knows how to display (embeds, small text, custom status, display names, group names).
 
 ## Configuration
 
-`%APPDATA%\cinder\config.toml`, créé au premier lancement :
+Most options are in the tray menu. Advanced options are in `%APPDATA%\cinder\config.toml` (applied on the next start):
 
 ```toml
 [message_logger]
-enabled = true
-log_edits = true
-log_deletes = true
-ignore_self = true          # tes propres messages ne sont pas gardés
+ignore_self = true          # your own messages are not kept
 ignore_bots = false
-log_guilds = true           # false = MP et groupes seulement
-deleted_style = "ansi"      # rouge ; "subtext" (texte normal + mention) ; "diff"
+log_guilds = true           # false = DMs and group DMs only
+deleted_style = "embed"     # "embed" (red card), "ansi" (red code block), "subtext", "diff"
+tint_deleted_attachments = true
 max_history = 5
-retention_days = 14         # messages ni modifiés ni supprimés
-log_retention_days = 180    # messages modifiés ou supprimés
+retention_days = 14         # messages never edited or deleted
+log_retention_days = 180    # edited or deleted messages
 ignored_channels = []
 ignored_guilds = []
 
 [attachments]
-cache = true
-prefetch_dms = true         # garde les pièces jointes des MP dès leur réception
+prefetch_dms = true         # keep DM attachments as soon as they arrive
 prefetch_guilds = false
 max_file_mb = 25
 max_cache_mb = 2048
 
-[silent_typing]
-enabled = true
+[platform_indicators]
+style = "name"              # "name", "status" (custom status) or "both"
 
 [mutual_groups]
-enabled = true
-
-[platform_indicators]
-enabled = true
-
-[typing_indicator]
-dms = true                  # « ✍️ écrit… » dans le statut
-groups = true               # ✍️ devant le nom du groupe
+format = "mentions"         # "mentions", "links" or "text"
+max_listed = 10
 
 [launcher]
 channel = "stable"          # "ptb", "canary"
-launch_via = "app"          # lance phoenix-x.y.z\Discord.exe ("launcher" : passe par le lanceur, le proxy peut être ignoré)
-close_discord_on_exit = true
+restart_discord_on_quit = true
 ```
 
-## Limites
+## Limitations
 
-- Un message supprimé n'est récupérable que si cinder l'a vu passer (reçu en direct ou chargé dans l'historique).
-- Une pièce jointe supprimée n'est visible que si elle a été affichée, ou préchargée (MP), avant la suppression.
-- Les groupes en commun s'affichent dans la bio du profil : Phoenix n'a pas d'emplacement dédié.
-- Sans cinder, Phoenix fonctionne normalement mais sans les plugins.
+- A deleted message can only be shown if cinder saw it (received live, or loaded in the history).
+- A deleted attachment is only kept if it was displayed, or prefetched (DMs), before being deleted.
+- Device icons are part of the display name: if you start Phoenix without cinder, some names may keep their icon until that person's status changes.
 
-## Désinstallation
+## Build from source
+
+Requires Windows, [Rust](https://rustup.rs) and the Visual Studio C++ Build Tools.
 
 ```powershell
-cinder uninstall-ca
-Remove-Item -Recurse "$env:APPDATA\cinder", "$env:LOCALAPPDATA\cinder"
+cargo build --release
+.\target\release\cinder.exe
 ```
+
+`cinder.exe run -v` starts cinder with detailed logs in `%APPDATA%\cinder\cinder.log`.

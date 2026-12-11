@@ -1,9 +1,9 @@
-//! Typing visible dans la liste des MP et des groupes (façon TypingIndicator).
+//! Typing shown in the DM and group DM list (like TypingIndicator).
 //!
-//! - MP : la présence de la personne est renvoyée à Phoenix avec le statut
-//!   « ✍️ écrit… », puis restaurée.
-//! - Groupe : le salon est renvoyé avec « ✍️ » devant son nom, puis restauré.
-//!   Les groupes renommés sont notés en base pour être réparés après un arrêt brutal.
+//! - DM: the person's presence is sent to Phoenix again with the status
+//!   "✍️ typing…", then restored.
+//! - Group DM: the channel is sent again with "✍️" before its name, then restored.
+//!   Renamed groups are recorded so they can be fixed after a crash.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -15,11 +15,11 @@ use crate::plugins::{mutual_groups, presence};
 use crate::state::App;
 use crate::util::snowflake;
 
-/// Discord renvoie TYPING_START toutes les ~8 s tant que la personne écrit.
+/// Discord sends TYPING_START every ~8 s while the person is typing.
 const TYPING_TTL: Duration = Duration::from_secs(10);
 
 pub fn on_typing_start(app: &Arc<App>, d: &Value) {
-    let cfg = &app.cfg.typing_indicator;
+    let cfg = app.cfg().typing_indicator.clone();
     if d.get("guild_id").is_some_and(|g| !g.is_null()) {
         return;
     }
@@ -64,7 +64,7 @@ pub fn on_typing_start(app: &Arc<App>, d: &Value) {
     });
 }
 
-/// La personne a envoyé son message : elle n'écrit plus.
+/// The person sent their message: they are no longer typing.
 pub fn on_message_create(app: &Arc<App>, d: &Value) {
     if let (Some(channel), Some(user)) = (snowflake(&d["channel_id"]), snowflake(&d["author"]["id"])) {
         stop(app, channel, user);
@@ -95,7 +95,7 @@ pub fn stop(app: &Arc<App>, channel: u64, user: u64) {
     }
 }
 
-/// Renvoie le groupe à Phoenix avec (ou sans) « ✍️ » devant son nom.
+/// Sends the group DM to Phoenix again with (or without) "✍️" before its name.
 fn rename_group(app: &App, channel: u64, typing: bool) {
     let raw = {
         let s = app.session.lock().unwrap();
@@ -114,12 +114,12 @@ fn rename_group(app: &App, channel: u64, typing: bool) {
         return;
     }
     if let Err(e) = app.store.set_group_renamed(channel, typing) {
-        debug!("typing (groupe) : {e}");
+        debug!("typing (group DM): {e}");
     }
 }
 
-/// Après un arrêt brutal, remet le vrai nom des groupes restés avec « ✍️ ».
-/// À appeler une fois la liste des groupes chargée et le gateway prêt.
+/// After a crash, restores the real name of group DMs left with "✍️".
+/// To call once the group list is loaded and the gateway is ready.
 pub fn restore_renamed_groups(app: &App) {
     if app.injector.lock().unwrap().is_none() {
         return;

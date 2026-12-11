@@ -1,5 +1,5 @@
-//! Plugins : ils agissent sur les événements du gateway et sur certaines
-//! réponses de l'API, jamais sur le binaire de Phoenix.
+//! Plugins act on gateway events and on some API responses, never on the
+//! Phoenix binary.
 
 pub mod commands;
 pub mod message_logger;
@@ -34,12 +34,12 @@ enum Action {
     Replace(Vec<Value>),
 }
 
-/// Résultat du traitement d'un payload reçu de Discord.
+/// Result of processing a payload received from Discord.
 pub struct Outcome {
-    /// Payloads à transmettre à Phoenix (l'original en cas d'erreur).
+    /// Payloads to forward to Phoenix (the original one on error).
     pub payloads: Vec<Vec<u8>>,
     pub seq: Option<u64>,
-    /// READY ou RESUMED : la session est prête, on peut injecter des événements.
+    /// READY or RESUMED: the session is ready, events can be injected.
     pub session_ready: bool,
 }
 
@@ -47,7 +47,7 @@ pub fn on_gateway_payload(app: &Arc<App>, raw: Vec<u8>) -> Outcome {
     let head: Head = match serde_json::from_slice(&raw) {
         Ok(h) => h,
         Err(e) => {
-            warn!("payload gateway illisible : {e}");
+            warn!("unreadable gateway payload: {e}");
             return Outcome { payloads: vec![raw], seq: None, session_ready: false };
         }
     };
@@ -59,7 +59,7 @@ pub fn on_gateway_payload(app: &Arc<App>, raw: Vec<u8>) -> Outcome {
             Ok(Some(out)) => out,
             Ok(None) => vec![raw],
             Err(e) => {
-                warn!("plugin gateway ({t}) : {e:#}");
+                warn!("gateway plugin ({t}): {e:#}");
                 vec![raw]
             }
         },
@@ -68,7 +68,7 @@ pub fn on_gateway_payload(app: &Arc<App>, raw: Vec<u8>) -> Outcome {
     Outcome { payloads, seq, session_ready }
 }
 
-/// Événements dont la structure est journalisée en mode verbeux (sans les valeurs).
+/// Events whose shape is logged in verbose mode (never their values).
 const SHAPE_LOGGED: &[&str] = &["TYPING_START", "PRESENCE_UPDATE", "DELETED_ENTITY_IDS"];
 
 fn process(app: &Arc<App>, t: &str, raw: &[u8]) -> Result<Option<Vec<Vec<u8>>>> {
@@ -104,7 +104,7 @@ fn dispatch(app: &Arc<App>, t: &str, v: &mut Value) -> Result<Action> {
     match t {
         "MESSAGE_CREATE" => {
             typing::on_message_create(app, d);
-            // Enregistré tel quel d'abord, décoré ensuite.
+            // Logged as is first, decorated afterwards.
             message_logger::on_create(app, d)?;
             Ok(if presence::decorate_message_author(app, d) { Action::Modified } else { Action::Pass })
         }
@@ -140,7 +140,7 @@ fn dispatch(app: &Arc<App>, t: &str, v: &mut Value) -> Result<Action> {
         "PRESENCE_UPDATE" | "READY_SUPPLEMENTAL" | "GUILD_MEMBER_LIST_UPDATE" | "GUILD_MEMBERS_CHUNK" => {
             let changed = presence::decorate_all(app, d) > 0;
             if t == "READY_SUPPLEMENTAL" {
-                // Les présences sont connues : on renvoie les noms avec leurs icônes.
+                // Presences are known: send the names with their icons.
                 presence::sync_names(app);
             }
             Ok(if changed { Action::Modified } else { Action::Pass })

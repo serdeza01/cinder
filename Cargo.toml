@@ -1,8 +1,8 @@
 [package]
 name = "cinder"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
-description = "Mod local pour Discord Phoenix : proxy HTTPS limité aux domaines Discord"
+description = "Client mod for Discord Phoenix, through a local proxy limited to Discord domains"
 publish = false
 
 [dependencies]
@@ -16,6 +16,7 @@ http-body-util = "0.1"
 httparse = "1"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "gzip", "brotli", "deflate", "zstd"] }
@@ -32,7 +33,14 @@ tokio-tungstenite = { version = "0.24", default-features = false, features = ["h
 toml = "0.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tray-icon = "0.19"
 webpki-roots = "0.26"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_System_Console",
+    "Win32_UI_WindowsAndMessaging",
+] }
+winreg = "0.52"
 zstd = "0.13"
 
 [profile.release]

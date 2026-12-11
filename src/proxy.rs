@@ -1,13 +1,17 @@
-//! Proxy HTTP local (méthode CONNECT).
+//! Local HTTP proxy (CONNECT method).
 //!
-//! - Domaines Discord interceptés : TLS terminé ici, requêtes passées aux plugins.
-//! - Tout le reste : tunnel TCP brut, rien n'est déchiffré.
+//! - Intercepted Discord domains: TLS is terminated here and requests go
+//!   through the plugins.
+//! - Everything else: raw TCP tunnel, nothing is decrypted.
+//! - `GET /__cinder/<command>` with the control token: commands from another
+//!   cinder process (a Discord shortcut while cinder is already running).
 
 use std::convert::Infallible;
-use std::io;
+use std::io::{self, Read, Write};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context as TaskContext, Poll};
+use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use hyper::server::conn::http1;
@@ -16,11 +20,14 @@ use hyper_util::rt::TokioIo;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsAcceptor;
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
-use crate::gateway;
 use crate::http_hooks::{self, full};
 use crate::state::App;
+use crate::{gateway, launcher};
+
+const CONTROL_PREFIX: &str = "/__cinder/";
+const TOKEN_HEADER: &str = "x-cinder-token";
 
 pub async fn serve(listener: TcpListener, app: Arc<App>) -> Result<()> {
     loop {
@@ -28,7 +35,7 @@ pub async fn serve(listener: TcpListener, app: Arc<App>) -> Result<()> {
         let app = app.clone();
         tokio::spawn(async move {
             if let Err(e) = handle_client(sock, app).await {
-                debug!("connexion proxy : {e:#}");
+                debug!("proxy connection: {e:#}");
             }
         });
     }
@@ -40,12 +47,12 @@ fn find_head_end(buf: &[u8]) -> Option<usize> {
 
 fn split_host_port(target: &str, default_port: u16) -> Result<(String, u16)> {
     if let Some(rest) = target.strip_prefix('[') {
-        let (host, after) = rest.split_once(']').context("adresse IPv6 invalide")?;
+        let (host, after) = rest.split_once(']').context("invalid IPv6 address")?;
         let port = after.strip_prefix(':').and_then(|p| p.parse().ok()).unwrap_or(default_port);
         return Ok((host.to_string(), port));
     }
     match target.rsplit_once(':') {
-        Some((host, port)) => Ok((host.to_string(), port.parse().context("port invalide")?)),
+        Some((host, port)) => Ok((host.to_string(), port.parse().context("invalid port")?)),
         None => Ok((target.to_string(), default_port)),
     }
 }
@@ -64,7 +71,7 @@ async fn handle_client(mut sock: TcpStream, app: Arc<App>) -> Result<()> {
             break end;
         }
         if buf.len() > 64 * 1024 {
-            bail!("en-tête de requête trop long");
+            bail!("request head too long");
         }
     };
 
@@ -73,6 +80,11 @@ async fn handle_client(mut sock: TcpStream, app: Arc<App>) -> Result<()> {
     req.parse(&buf[..head_end])?;
     let method = req.method.unwrap_or_default().to_string();
     let target = req.path.unwrap_or_default().to_string();
+    let token = req
+        .headers
+        .iter()
+        .find(|h| h.name.eq_ignore_ascii_case(TOKEN_HEADER))
+        .map(|h| String::from_utf8_lossy(h.value).to_string());
     let rest = buf[head_end..].to_vec();
 
     if method.eq_ignore_ascii_case("CONNECT") {
@@ -83,9 +95,52 @@ async fn handle_client(mut sock: TcpStream, app: Arc<App>) -> Result<()> {
         } else {
             tunnel(sock, rest, &host, port).await
         }
+    } else if let Some(command) = target.strip_prefix(CONTROL_PREFIX) {
+        control(sock, &app, command, token.as_deref()).await
     } else {
         plain_http(sock, &buf[..head_end], rest, &target).await
     }
+}
+
+/// Commands from another cinder process.
+async fn control(mut sock: TcpStream, app: &Arc<App>, command: &str, token: Option<&str>) -> Result<()> {
+    if token != Some(app.control_token.as_str()) {
+        sock.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await?;
+        return Ok(());
+    }
+    sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").await?;
+    match command {
+        "launch" => {
+            let app = app.clone();
+            tokio::task::spawn_blocking(move || {
+                if let Err(e) = launcher::ensure_running(&app, &[]) {
+                    warn!("starting Discord Phoenix: {e:#}");
+                }
+            });
+        }
+        "exit" => {
+            info!("asked to exit by another cinder process (update)");
+            tokio::spawn(async {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                std::process::exit(0);
+            });
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Sends a command to the cinder process already running. Returns `true` if it answered.
+pub fn send_control(port: u16, token: &str, command: &str) -> bool {
+    let attempt = || -> io::Result<bool> {
+        let mut stream = std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_secs(2))?;
+        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+        write!(stream, "GET {CONTROL_PREFIX}{command} HTTP/1.1\r\nHost: cinder\r\n{TOKEN_HEADER}: {token}\r\nConnection: close\r\n\r\n")?;
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer)?;
+        Ok(answer.starts_with("HTTP/1.1 200"))
+    };
+    attempt().unwrap_or(false)
 }
 
 async fn tunnel(mut sock: TcpStream, rest: Vec<u8>, host: &str, port: u16) -> Result<()> {
@@ -98,7 +153,7 @@ async fn tunnel(mut sock: TcpStream, rest: Vec<u8>, host: &str, port: u16) -> Re
     Ok(())
 }
 
-/// Requête HTTP en clair via le proxy (`GET http://hôte/chemin`) : relayée telle quelle.
+/// Plain HTTP request through the proxy (`GET http://host/path`): relayed as is.
 async fn plain_http(mut sock: TcpStream, head: &[u8], rest: Vec<u8>, target: &str) -> Result<()> {
     let Some(without_scheme) = target.strip_prefix("http://") else {
         sock.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n").await?;
@@ -122,7 +177,7 @@ async fn intercept(stream: Prefixed<TcpStream>, host: String, app: Arc<App>) -> 
     let tls = match acceptor.accept(stream).await {
         Ok(tls) => tls,
         Err(e) => {
-            warn!("TLS refusé par Phoenix pour {host} : {e} (certificat installé ?)");
+            warn!("TLS refused by the client for {host}: {e} (is the certificate installed?)");
             return Ok(());
         }
     };
@@ -137,23 +192,16 @@ async fn intercept(stream: Prefixed<TcpStream>, host: String, app: Arc<App>) -> 
                 http_hooks::handle(req, host.clone(), app).await
             };
             Ok::<_, Infallible>(result.unwrap_or_else(|e| {
-                warn!("{host} : {e:#}");
-                hyper::Response::builder()
-                    .status(502)
-                    .body(full("cinder : erreur du proxy"))
-                    .expect("réponse 502")
+                warn!("{host}: {e:#}");
+                hyper::Response::builder().status(502).body(full("cinder: proxy error")).expect("502 response")
             }))
         }
     });
-    http1::Builder::new()
-        .serve_connection(TokioIo::new(tls), service)
-        .with_upgrades()
-        .await
-        .ok();
+    http1::Builder::new().serve_connection(TokioIo::new(tls), service).with_upgrades().await.ok();
     Ok(())
 }
 
-/// Flux qui relit d'abord des octets déjà lus avant de lire la socket.
+/// Stream that first replays bytes already read, then reads the socket.
 pub struct Prefixed<S> {
     prefix: Vec<u8>,
     pos: usize,

@@ -1,9 +1,10 @@
 use std::collections::HashMap;
+use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
-/// Lit un snowflake Discord (chaîne ou nombre JSON).
+/// Reads a Discord snowflake (JSON string or number).
 pub fn snowflake(v: &Value) -> Option<u64> {
     match v {
         Value::String(s) => s.parse().ok(),
@@ -13,13 +14,10 @@ pub fn snowflake(v: &Value) -> Option<u64> {
 }
 
 pub fn now_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or_default()
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or_default()
 }
 
-/// Paramètres d'une query string (sans décodage, suffisant pour les ids et les noms simples).
+/// Query string parameters (no decoding, enough for ids and simple names).
 pub fn query_params(query: Option<&str>) -> HashMap<String, String> {
     query
         .unwrap_or("")
@@ -32,7 +30,7 @@ pub fn query_params(query: Option<&str>) -> HashMap<String, String> {
         .collect()
 }
 
-/// Décode un segment d'URL (`%F0%9F%97%91` → 🗑).
+/// Decodes a URL segment (`%F0%9F%97%91` → 🗑).
 pub fn percent_decode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -52,17 +50,14 @@ pub fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Structure d'une valeur JSON (noms des champs et types, jamais les valeurs).
+/// Shape of a JSON value (field names and types, never the values).
 pub fn shape(v: &Value, depth: usize) -> String {
     match v {
         Value::Object(m) if depth > 0 => format!(
             "{{{}}}",
-            m.iter()
-                .map(|(k, v)| format!("{k}: {}", shape(v, depth - 1)))
-                .collect::<Vec<_>>()
-                .join(", ")
+            m.iter().map(|(k, v)| format!("{k}: {}", shape(v, depth - 1))).collect::<Vec<_>>().join(", ")
         ),
-        Value::Object(m) => format!("{{{} champ(s)}}", m.len()),
+        Value::Object(m) => format!("{{{} field(s)}}", m.len()),
         Value::Array(a) => match a.first() {
             Some(first) if depth > 0 => format!("[{} × {}]", a.len(), shape(first, depth - 1)),
             _ => format!("[{}]", a.len()),
@@ -74,15 +69,12 @@ pub fn shape(v: &Value, depth: usize) -> String {
     }
 }
 
-/// Met un texte sur une seule ligne et le coupe à `max` caractères.
+/// Puts a text on a single line and cuts it at `max` characters.
 pub fn one_line(text: &str, max: usize) -> String {
-    let flat = text
-        .replace("\r\n", "\n")
-        .replace('\n', " ↵ ")
-        .replace("```", "ˋˋˋ");
+    let flat = text.replace("\r\n", "\n").replace('\n', " ↵ ").replace("```", "ˋˋˋ");
     let flat = flat.trim();
     if flat.is_empty() {
-        return "(vide)".to_string();
+        return "(empty)".to_string();
     }
     if flat.chars().count() <= max {
         return flat.to_string();
@@ -90,4 +82,28 @@ pub fn one_line(text: &str, max: usize) -> String {
     let mut cut: String = flat.chars().take(max).collect();
     cut.push('…');
     cut
+}
+
+/// A command that does not open a console window (cinder is a tray app).
+pub fn hidden_command(program: &str) -> Command {
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_percent_escapes() {
+        assert_eq!(percent_decode("%F0%9F%97%91%EF%B8%8F"), "🗑️");
+        assert_eq!(percent_decode("abc%2"), "abc%2");
+        assert_eq!(percent_decode("%zz"), "%zz");
+    }
 }

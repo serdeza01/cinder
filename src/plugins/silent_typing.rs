@@ -1,15 +1,15 @@
-//! Typing silencieux : Phoenix signale « est en train d'écrire » avec
-//! `POST /channels/{id}/typing`. Le proxy répond lui-même 204 sans rien
-//! transmettre à Discord, donc personne ne voit l'indicateur.
+//! Silent typing: Phoenix reports "is typing" with
+//! `POST /channels/{id}/typing`. The proxy answers 204 itself without
+//! forwarding anything to Discord, so nobody sees the indicator.
 
-use tracing::info;
+use tracing::debug;
 
 use crate::state::App;
 
 pub fn should_block(app: &App, channel_id: u64) -> bool {
-    if !app.cfg.silent_typing.enabled {
+    if !app.cfg().silent_typing.enabled {
         return false;
     }
-    info!("typing silencieux : indicateur bloqué (salon {channel_id})");
+    debug!("silent typing: typing indicator blocked (channel {channel_id})");
     true
 }

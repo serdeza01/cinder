@@ -1,73 +1,96 @@
-//! État partagé du proxy.
+//! Shared proxy state.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio_rustls::TlsConnector;
+use tracing::warn;
 
 use crate::ca::Ca;
 use crate::cdn_cache::AttachmentCache;
-use crate::config::Config;
+use crate::config::{Config, Paths};
 use crate::store::Store;
 
 #[derive(Debug, Default, Clone)]
 pub struct GroupDm {
     pub name: Option<String>,
     pub recipients: HashSet<u64>,
-    /// Objet salon complet tel que Discord l'a envoyé (pour le renommage temporaire).
+    /// Full channel object as sent by Discord (for the temporary rename).
     pub raw: Option<Value>,
 }
 
-/// Ce qu'on sait de la session Discord en cours (rempli par READY et les événements).
+/// What we know about the current Discord session (READY and later events).
 #[derive(Debug, Default)]
 pub struct Session {
     pub self_id: Option<u64>,
-    /// Tous les salons privés (MP et groupes).
+    /// Your own user object (READY).
+    pub self_user: Option<Value>,
+    /// Every private channel (DMs and group DMs).
     pub private_channels: HashSet<u64>,
     pub group_dms: HashMap<u64, GroupDm>,
-    /// Noms affichables des utilisateurs connus.
+    /// Display names of known users.
     pub users: HashMap<u64, String>,
-    /// Dernière présence connue de chaque utilisateur, telle que Discord l'a envoyée.
+    /// Last known presence of each user, as sent by Discord.
     pub presences: HashMap<u64, Value>,
-    /// Derniers objets utilisateur complets reçus (noms d'origine, sans icônes).
+    /// Last full user objects received (original names, no icons).
     pub users_full: HashMap<u64, Value>,
-    /// Ton propre objet utilisateur (READY).
-    pub self_user: Option<Value>,
-    /// Qui écrit où : salon privé → (utilisateur → fin prévue).
+    /// Who is typing where: private channel → (user → expected end).
     pub typing: HashMap<u64, HashMap<u64, Instant>>,
 }
 
-/// Événement à envoyer à Phoenix sur le gateway (type, données).
+/// Event to send to Phoenix on the gateway (type, data).
 pub type Injected = (String, Value);
 
 pub struct App {
-    pub cfg: Config,
+    cfg: RwLock<Arc<Config>>,
+    pub paths: Paths,
     pub verbose: bool,
     pub ca: Ca,
     pub store: Store,
     pub attachments: AttachmentCache,
-    /// Client HTTPS vers les vrais serveurs Discord.
+    /// HTTPS client to the real Discord servers.
     pub http: reqwest::Client,
-    /// TLS vers les vrais serveurs Discord pour le WebSocket du gateway.
+    /// TLS to the real Discord servers for the gateway WebSocket.
     pub upstream_tls: TlsConnector,
     pub session: Mutex<Session>,
-    /// Passe le gateway en mode transparent après une erreur de décodage,
-    /// pour que Phoenix puisse toujours se reconnecter.
+    /// Switches the gateway to passthrough after a decoding error, so that
+    /// Phoenix can always reconnect.
     pub gateway_passthrough: AtomicBool,
-    /// Liste des salons privés chargée via l'API pour la session en cours.
+    /// Private channel list loaded through the API for the current session.
     pub channels_loaded: AtomicBool,
     pub channels_fetching: AtomicBool,
-    /// Canal vers la connexion gateway active, pour envoyer nos propres événements.
+    /// Channel to the active gateway connection, to send our own events.
     pub injector: Mutex<Option<UnboundedSender<Injected>>>,
+    /// Secret for the local control commands (written to `control.token`).
+    pub control_token: String,
+}
+
+fn random_token() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let mut h = sha1_smol::Sha1::new();
+    h.update(&nanos.to_le_bytes());
+    h.update(&std::process::id().to_le_bytes());
+    h.update(format!("{:p}", &nanos).as_bytes());
+    h.digest().to_string()
 }
 
 impl App {
-    pub fn new(cfg: Config, verbose: bool, ca: Ca, store: Store, attachments: AttachmentCache) -> Result<Arc<Self>> {
+    pub fn new(
+        cfg: Config,
+        paths: Paths,
+        verbose: bool,
+        ca: Ca,
+        store: Store,
+        attachments: AttachmentCache,
+    ) -> Result<Arc<Self>> {
         let http = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -78,13 +101,12 @@ impl App {
 
         let mut roots = rustls::RootCertStore::empty();
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        let mut tls = rustls::ClientConfig::builder()
-            .with_root_certificates(roots)
-            .with_no_client_auth();
+        let mut tls = rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth();
         tls.alpn_protocols = vec![b"http/1.1".to_vec()];
 
         Ok(Arc::new(Self {
-            cfg,
+            cfg: RwLock::new(Arc::new(cfg)),
+            paths,
             verbose,
             ca,
             store,
@@ -96,7 +118,28 @@ impl App {
             channels_loaded: AtomicBool::new(false),
             channels_fetching: AtomicBool::new(false),
             injector: Mutex::new(None),
+            control_token: random_token(),
         }))
+    }
+
+    /// Current configuration (a cheap snapshot).
+    pub fn cfg(&self) -> Arc<Config> {
+        self.cfg.read().unwrap().clone()
+    }
+
+    /// Changes the configuration and saves it.
+    pub fn update_cfg(&self, change: impl FnOnce(&mut Config)) {
+        let new = {
+            let mut guard = self.cfg.write().unwrap();
+            let mut cfg = (**guard).clone();
+            change(&mut cfg);
+            let new = Arc::new(cfg);
+            *guard = new.clone();
+            new
+        };
+        if let Err(e) = new.save(&self.paths.config) {
+            warn!("cannot save the config: {e:#}");
+        }
     }
 
     #[cfg(test)]
@@ -110,22 +153,23 @@ impl App {
             std::process::id(),
             COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
-        let paths = crate::config::Paths {
+        let paths = Paths {
             root: dir.clone(),
             config: dir.join("config.toml"),
             ca_dir: dir.join("ca"),
             db: dir.join("messages.sqlite"),
             attachments: dir.join("attachments"),
+            install_state: dir.join("install.json"),
         };
         std::fs::create_dir_all(&paths.ca_dir).unwrap();
         let ca = Ca::load_or_create(&paths).unwrap();
         let store = Store::open_in_memory().unwrap();
         let attachments = AttachmentCache::new(paths.attachments.clone(), Default::default());
-        Self::new(Config::default(), false, ca, store, attachments).unwrap()
+        Self::new(Config::default(), paths, false, ca, store, attachments).unwrap()
     }
 
-    /// Envoie un événement à Phoenix comme s'il venait de Discord.
-    /// Sans connexion gateway prête, l'événement est abandonné.
+    /// Sends an event to Phoenix as if it came from Discord.
+    /// Dropped when no gateway connection is ready.
     pub fn inject(&self, t: &str, d: Value) {
         if let Some(tx) = self.injector.lock().unwrap().as_ref() {
             let _ = tx.send((t.to_string(), d));
@@ -140,16 +184,12 @@ impl App {
         self.session.lock().unwrap().private_channels.contains(&channel_id)
     }
 
-    /// Hôtes dont le trafic est déchiffré et modifié. Tout le reste passe tel quel.
+    /// Hosts whose traffic is decrypted and modified. Everything else is tunneled as is.
     pub fn should_intercept(host: &str) -> bool {
         let host = host.to_ascii_lowercase();
         matches!(
             host.as_str(),
-            "discord.com"
-                | "ptb.discord.com"
-                | "canary.discord.com"
-                | "cdn.discordapp.com"
-                | "media.discordapp.net"
+            "discord.com" | "ptb.discord.com" | "canary.discord.com" | "cdn.discordapp.com" | "media.discordapp.net"
         ) || (host.starts_with("gateway") && host.ends_with(".discord.gg"))
     }
 }
@@ -168,5 +208,14 @@ mod tests {
         assert!(!App::should_intercept("latency.discord.media"));
         assert!(!App::should_intercept("google.com"));
         assert!(!App::should_intercept("discord.com.evil.net"));
+    }
+
+    #[test]
+    fn config_changes_are_saved() {
+        let app = App::for_tests();
+        app.update_cfg(|c| c.silent_typing.enabled = false);
+        assert!(!app.cfg().silent_typing.enabled);
+        let saved = crate::config::Config::load_or_create(&app.paths.config).unwrap();
+        assert!(!saved.silent_typing.enabled);
     }
 }
