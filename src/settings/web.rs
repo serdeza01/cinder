@@ -208,6 +208,14 @@ async fn route(req: Request<Incoming>, app: &Arc<App>) -> Result<Response<Body>>
         (Method::GET, "api/log") => json_response(&json!({ "lines": crate::journal::recent() })),
         (Method::GET, "api/report") => json_response(&json!({ "text": report(app) })),
         (Method::GET, "api/health") => json_response(&app.health.status(&app.cfg())),
+        (Method::GET, "api/reminders") => json_response(&reminders_json(app)),
+        (Method::POST, "api/reminders/cancel") => {
+            let body = read_body(req).await?;
+            let id = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v["id"].as_str()?.parse::<u64>().ok());
+            let Some(id) = id else { return Ok(text(StatusCode::BAD_REQUEST, "invalid body")) };
+            app.reminders.cancel(id);
+            json_response(&reminders_json(app))
+        }
         (Method::POST, "api/update/rollback") => {
             let app2 = app.clone();
             tokio::spawn(async move {
@@ -229,6 +237,17 @@ async fn route(req: Request<Incoming>, app: &Arc<App>) -> Result<Response<Body>>
         }
         _ => Ok(text(StatusCode::NOT_FOUND, "not found")),
     }
+}
+
+/// Reminders still to show (ids as text: they are too big for JavaScript numbers).
+fn reminders_json(app: &App) -> Value {
+    let list: Vec<Value> = app
+        .reminders
+        .upcoming()
+        .iter()
+        .map(|r| json!({ "id": r.id.to_string(), "due": r.due, "author": r.author, "snippet": r.snippet, "link": r.link() }))
+        .collect();
+    json!({ "reminders": list })
 }
 
 /// What the page shows.

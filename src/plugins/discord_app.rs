@@ -24,6 +24,7 @@ use tracing::{info, warn};
 
 use crate::plugins::actions;
 use crate::plugins::commands::{self, next_snowflake, now_rfc3339};
+use crate::plugins::reminders::{self, Draft, Reminder};
 use crate::settings::{self, scopes, Category, Mod};
 use crate::state::App;
 use crate::update;
@@ -56,6 +57,7 @@ pub const FORGET_MESSAGE: &str = "Forget its history";
 pub const TRANSLATE: &str = "Translate";
 pub const VIEW_RAW: &str = "View raw";
 pub const SHOW_PREVIEWS: &str = "Show link previews";
+pub const REMIND_ME: &str = "Remind me";
 /// Right-click a user → Apps.
 pub const SET_NICKNAME: &str = "Set my nickname for them";
 pub const PERMISSIONS: &str = "Server permissions";
@@ -132,6 +134,7 @@ fn commands() -> &'static [Value] {
                             { "type": 3, "name": "state", "description": "Second line", "required": false, "max_length": 128 },
                         ]),
                     ),
+                    sub("reminders", "Your reminders (right-click a message → Apps → cinder → Remind me)", json!([])),
                     sub("help", "What cinder does and how to use it", json!([])),
                 ]),
             ),
@@ -142,6 +145,8 @@ fn commands() -> &'static [Value] {
             (USER_COMMAND, SET_NICKNAME, "", json!([])),
             (USER_COMMAND, PERMISSIONS, "", json!([])),
             (USER_COMMAND, WRITE_REVIEW, "", json!([])),
+            // Added last: the ids of the others stay the same.
+            (MESSAGE_COMMAND, REMIND_ME, "", json!([])),
         ];
         defs.into_iter()
             .enumerate()
@@ -425,7 +430,10 @@ fn home(app: &App, note: Option<&str>) -> View {
                 "max_values": 1,
             })]),
             row(actions),
-            row(vec![button(SECONDARY, "Turn mods off here only", "📍", "cinder:here")]),
+            row(vec![
+                button(SECONDARY, "Turn mods off here only", "📍", "cinder:here"),
+                button(SECONDARY, "Reminders", "⏰", "cinder:reminders"),
+            ]),
         ],
     }
 }
@@ -620,6 +628,7 @@ async fn respond(app: &Arc<App>, payload: &Value) -> Reply {
                         Reply::Message(View::text("⚙️ cinder's settings are open in your browser."))
                     }
                     "help" => Reply::Message(help_view()),
+                    "reminders" => Reply::Message(reminders_view(app, None)),
                     "tags" => Reply::Message(View::text(tags_text(app))),
                     "readall" => Reply::Message(View::text(read_all_text(app).await)),
                     "snipe" => Reply::Message(View::text(actions::snipe(app, channel_id.unwrap_or_default()))),
@@ -731,6 +740,12 @@ async fn respond(app: &Arc<App>, payload: &Value) -> Reply {
                             }
                         }
                     }
+                    REMIND_ME => {
+                        let message = &data["resolved"]["messages"][target.to_string()];
+                        let draft = Draft::of(message, channel_id.unwrap_or_default(), snowflake(&payload["guild_id"]));
+                        app.reminders.draft(target, draft);
+                        Reply::Message(remind_view(target))
+                    }
                     PERMISSIONS => {
                         let guild = snowflake(&payload["guild_id"]);
                         let member = &data["resolved"]["members"][target.to_string()];
@@ -802,6 +817,19 @@ fn modal_value(data: &Value, field: &str) -> String {
 fn modal_submit(app: &Arc<App>, data: &Value) -> Reply {
     let custom_id = data["custom_id"].as_str().unwrap_or_default();
     let value = |field: &str| modal_value(data, field);
+    if let Some(message) = custom_id.strip_prefix("cinder:remind-at:").and_then(|m| m.parse::<u64>().ok()) {
+        let text = value("when");
+        return Reply::Message(match reminders::parse_when(&text, crate::journal::local_now()) {
+            None => View::text(format!(
+                "⏰ cinder did not understand “{}”. Examples: `45m`, `2h`, `1h30m`, `18:30`, `tomorrow 9:00`, `2026-12-24 10:00`.",
+                crate::util::one_line(&text, 40)
+            )),
+            Some(due) => match app.reminders.add(message, due.unix_timestamp()) {
+                Some(r) => reminder_set_view(&r),
+                None => View::text(NO_LONGER_KNOWN),
+            },
+        });
+    }
     if let Some(user) = custom_id.strip_prefix("cinder:nick:").and_then(|u| u.parse::<u64>().ok()) {
         let nickname = value("nickname").replace(':', " ");
         settings::update(app, |c| {
@@ -820,6 +848,122 @@ fn modal_submit(app: &Arc<App>, data: &Value) -> Reply {
         }));
     }
     Reply::Message(View::text("Saved."))
+}
+
+/// A time as shown in menus: `2026-12-24 10:00`, local time.
+fn local_time(unix: i64) -> String {
+    let offset = crate::journal::local_now().offset();
+    match time::OffsetDateTime::from_unix_timestamp(unix) {
+        Ok(t) => {
+            let t = t.to_offset(offset);
+            format!("{:04}-{:02}-{:02} {:02}:{:02}", t.year(), u8::from(t.month()), t.day(), t.hour(), t.minute())
+        }
+        Err(_) => String::new(),
+    }
+}
+
+/// A reminder as the text of a link (no brackets to break it).
+fn reminder_link(r: &Reminder, width: usize) -> String {
+    format!("[{}]({})", r.summary(width).replace(['[', ']'], ""), r.link())
+}
+
+/// When to be reminded of a message.
+fn remind_view(message_id: u64) -> View {
+    let (evening, evening_id) = reminders::evening_choice(crate::journal::local_now());
+    let choice = |label: &str, id: &str| button(SECONDARY, label, "", &format!("cinder:remind:{message_id}:{id}"));
+    View {
+        content: "⏰ **Remind me about this message** · when? Only you will see the reminder.".into(),
+        embeds: Vec::new(),
+        components: vec![row(vec![
+            choice("In 1 hour", "1h"),
+            choice("In 3 hours", "3h"),
+            choice(evening, evening_id),
+            choice("Tomorrow (9:00)", "tomorrow"),
+            button(PRIMARY, "Other…", "✏️", &format!("cinder:remind-other:{message_id}")),
+        ])],
+    }
+}
+
+fn reminder_set_view(r: &Reminder) -> View {
+    View {
+        content: format!("⏰ Reminder set for <t:{0}:F> (<t:{0}:R>): {1}", r.due, reminder_link(r, 80)),
+        embeds: Vec::new(),
+        components: vec![row(vec![
+            button(SECONDARY, "Cancel it", "🗑️", &format!("cinder:remind-cancel:{}", r.id)),
+            button(SECONDARY, "All reminders", "⏰", "cinder:reminders"),
+        ])],
+    }
+}
+
+const NO_LONGER_KNOWN: &str =
+    "cinder no longer knows this message (it was restarted): right-click it again → Apps → cinder → Remind me.";
+
+/// Your reminders, with a menu to cancel one.
+fn reminders_view(app: &App, note: Option<&str>) -> View {
+    let list = app.reminders.upcoming();
+    let mut content = String::from("⏰ **Your reminders**\n");
+    if list.is_empty() {
+        content.push_str("None yet. Right-click a message → Apps → cinder → **Remind me**.\n");
+    }
+    for r in list.iter().take(10) {
+        content.push_str(&format!("• <t:{}:R> · {}\n", r.due, reminder_link(r, 80)));
+    }
+    if list.len() > 10 {
+        content.push_str(&format!("…and {} more (settings page).\n", list.len() - 10));
+    }
+    if let Some(note) = note {
+        content.push_str(&format!("\n{note}"));
+    }
+    let mut components = Vec::new();
+    if !list.is_empty() {
+        let options: Vec<Value> = list
+            .iter()
+            .take(25)
+            .map(|r| {
+                json!({
+                    "label": r.summary(95),
+                    "value": r.id.to_string(),
+                    "description": local_time(r.due),
+                    "emoji": { "name": "🗑️" },
+                })
+            })
+            .collect();
+        components.push(row(vec![json!({
+            "type": 3,
+            "custom_id": "cinder:remind-cancel-pick",
+            "placeholder": "Cancel a reminder…",
+            "options": options,
+            "min_values": 1,
+            "max_values": 1,
+        })]));
+    }
+    components.push(row(vec![button(SECONDARY, "Back", "◀️", "cinder:home")]));
+    View { content: content.trim_end().to_string(), components, embeds: Vec::new() }
+}
+
+/// A reminder whose time came, in the chat you were last in (or the
+/// message's), with buttons to be reminded again.
+pub fn show_reminder(app: &App, r: &Reminder) {
+    let channel = app.reminders.last_channel().unwrap_or(r.channel_id);
+    // "In 1 hour" again needs to know the message.
+    app.reminders.draft(
+        r.message_id,
+        Draft { channel_id: r.channel_id, guild_id: r.guild_id, author: r.author.clone(), snippet: r.snippet.clone() },
+    );
+    let guild = crate::plugins::guilds::guild_id(app, channel).map(|g| g.to_string());
+    let payload = json!({ "data": { "name": "cinder", "type": CHAT_INPUT }, "guild_id": guild });
+    let view = View {
+        content: format!("⏰ **Reminder** · {}\n-# Set for <t:{}:f>", reminder_link(r, 150), r.due),
+        embeds: Vec::new(),
+        components: vec![row(vec![
+            button(SECONDARY, "In 1 hour", "", &format!("cinder:remind:{}:1h", r.message_id)),
+            button(SECONDARY, "Tomorrow (9:00)", "", &format!("cinder:remind:{}:tomorrow", r.message_id)),
+            button(SUCCESS, "Done", "✅", "cinder:remind-done"),
+        ])],
+    };
+    let msg = message(app, &payload, &next_snowflake().to_string(), channel, next_snowflake(), &view);
+    app.inject("MESSAGE_CREATE", msg);
+    info!("reminder shown");
 }
 
 /// Written once a version said hello (see [`welcome_once`]).
@@ -988,6 +1132,46 @@ fn component(app: &Arc<App>, payload: &Value, channel_id: Option<u64>) -> Reply 
                  again → Apps → cinder → Write a ReviewDB review.",
             ))
         }
+        ("remind", Some(message)) => {
+            let message: u64 = message.parse().unwrap_or_default();
+            let choice = parts.next().unwrap_or_default();
+            let Some(due) = reminders::preset(choice, crate::journal::local_now()) else {
+                return Reply::Update(View::text("⏰ That time has passed: pick another one."));
+            };
+            match app.reminders.add(message, due.unix_timestamp()) {
+                Some(r) => Reply::Update(reminder_set_view(&r)),
+                None => Reply::Update(View::text(NO_LONGER_KNOWN)),
+            }
+        }
+        ("remind-other", Some(message)) => Reply::Modal {
+            custom_id: format!("cinder:remind-at:{message}"),
+            title: "Remind me".into(),
+            components: vec![row(vec![json!({
+                "type": 4,
+                "custom_id": "when",
+                "label": "When?",
+                "style": 1,
+                "min_length": 1,
+                "max_length": 40,
+                "required": true,
+                "placeholder": "45m, 2h, 18:30, tomorrow 9:00, 2026-12-24 10:00",
+            })])],
+        },
+        ("remind-cancel", Some(id)) => {
+            Reply::Update(View::text(if app.reminders.cancel(id.parse().unwrap_or_default()) {
+                "🗑️ Reminder cancelled."
+            } else {
+                "This reminder was already shown or cancelled."
+            }))
+        }
+        ("remind-cancel-pick", _) => {
+            let id = data["values"][0].as_str().and_then(|v| v.parse().ok()).unwrap_or_default();
+            let note =
+                if app.reminders.cancel(id) { "🗑️ Reminder cancelled." } else { "Already shown or cancelled." };
+            Reply::Update(reminders_view(app, Some(note)))
+        }
+        ("reminders", _) => Reply::Update(reminders_view(app, None)),
+        ("remind-done", _) => Reply::Update(View::text("✅ Done.")),
         ("help", _) => Reply::Update(help_view()),
         ("readall", _) => {
             // The ack can take a moment: the panel says it started.
@@ -1105,6 +1289,40 @@ mod tests {
             };
             assert!(!answer.starts_with("Unknown action"), "{name}: {answer}");
         }
+    }
+
+    #[test]
+    fn reminder_views_fit_discord_limits() {
+        let app = App::for_tests();
+        let long = "word ".repeat(400);
+        let msg = json!({ "id": "7", "channel_id": "3", "content": long, "author": { "username": "[x](y)" } });
+        app.reminders.draft(7, Draft::of(&msg, 3, Some(5)));
+        for i in 0..30 {
+            app.reminders.add(7, 2_000_000_000 + i).unwrap();
+        }
+        let check = |view: &View| {
+            assert!(view.content.chars().count() <= 2000);
+            assert!(view.components.len() <= 5);
+            for r in &view.components {
+                let items = r["components"].as_array().unwrap();
+                assert!(items.len() <= 5);
+                for c in items {
+                    assert!(c["custom_id"].as_str().is_none_or(|id| id.len() <= 100));
+                    assert!(c["label"].as_str().is_none_or(|l| l.chars().count() <= 80));
+                    for o in c["options"].as_array().into_iter().flatten() {
+                        assert!(o["label"].as_str().unwrap().chars().count() <= 100);
+                        assert!(o["description"].as_str().unwrap().chars().count() <= 100);
+                    }
+                    assert!(c["options"].as_array().is_none_or(|o| o.len() <= 25));
+                }
+            }
+        };
+        check(&remind_view(u64::MAX));
+        let list = reminders_view(&app, Some("note"));
+        check(&list);
+        assert!(!list.content.contains("[x]"), "brackets would break the links");
+        let r = &app.reminders.upcoming()[0];
+        check(&reminder_set_view(r));
     }
 
     #[test]

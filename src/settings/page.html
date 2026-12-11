@@ -74,6 +74,8 @@
   .hist-text.del { color: #ff8a8d; }
   .hist-old { color: var(--faint); font-size: 13px; white-space: pre-wrap; margin-top: 2px; }
   .hist-empty { color: var(--faint); font-size: 13px; padding: 10px 16px; }
+  .rem-item { display: flex; align-items: center; gap: 12px; }
+  .rem-item .what { flex: 1; min-width: 0; }
   .error-box { display: none; background: #f23f4318; border: 1px solid #f23f4355; color: #ffb3b5; padding: 14px 16px; border-radius: 10px; }
   .card.safe { border-color: #f0b23277; background: #f0b23214; }
   details > summary { cursor: pointer; padding: 12px 16px; color: var(--muted); font-size: 14px; border-top: 1px solid var(--line); }
@@ -180,6 +182,15 @@
       </div>
       <div id="hist"></div>
       <div class="actions"><button id="hist-more" hidden>Load more</button></div>
+    </div>
+
+    <h2>Reminders</h2>
+    <div class="card">
+      <div class="row">
+        <div class="what"><div class="title">Your reminders</div>
+          <div class="desc">Right-click a message in Discord → Apps → cinder → <b>Remind me</b>. At the chosen time, a notification and a message only you see bring it back.</div></div>
+      </div>
+      <div id="rem-list"></div>
     </div>
 
     <h2>Backup</h2>
@@ -448,6 +459,24 @@ $("import-file").addEventListener("change", async (e) => {
     state = await res.json(); render(); toast("Settings imported ✓");
   } catch (err) { toast("Not imported: " + err.message, true); }
 });
+// Reminders set from Discord, to see or cancel.
+function renderReminders(list) {
+  const rows = list.map(r => {
+    const cancel = el("button", {}, "Cancel");
+    cancel.addEventListener("click", async () => {
+      try { renderReminders((await api("POST", "reminders/cancel", { id: r.id })).reminders); toast("Reminder cancelled"); }
+      catch (e) { toast("Failed: " + e.message, true); }
+    });
+    const meta = el("div", { class: "hist-meta" }, new Date(r.due * 1000).toLocaleString() + " · ", el("b", {}, r.author || "Someone"), " ",
+      el("a", { href: r.link, target: "_blank", rel: "noopener noreferrer" }, "open"));
+    return el("div", { class: "hist-item rem-item" }, el("div", { class: "what" }, meta, el("div", { class: "hist-text" }, r.snippet || "(a message)")), cancel);
+  });
+  $("rem-list").replaceChildren(...(rows.length ? rows : [el("div", { class: "hist-empty" }, "No reminder.")]));
+}
+async function loadReminders() {
+  try { renderReminders((await api("GET", "reminders")).reminders); }
+  catch (e) { $("rem-list").replaceChildren(el("div", { class: "hist-empty" }, "Could not read: " + e.message)); }
+}
 // Health: when each mod last did something, flagged mods, errors caught.
 function ago(t) {
   if (!t) return "never";
@@ -548,8 +577,8 @@ $("hist-export").addEventListener("click", async () => {
   } catch (e) { toast("Failed: " + e.message, true); }
 });
 // Changes made from the tray menu or with !cinder show up here too.
-document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
-load().then(() => { searchHistory(false); loadHealth(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { load(); loadReminders(); } });
+load().then(() => { searchHistory(false); loadReminders(); loadHealth(); });
 </script>
 </body>
 </html>

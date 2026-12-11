@@ -339,6 +339,7 @@ fn run_app(paths: Paths, cfg: Config, verbose: bool, start: Start, wait_port: bo
     rt.spawn(update::run(app.clone()));
     rt.spawn(plugins::status::run(app.clone()));
     rt.spawn(plugins::guilds::run(app.clone()));
+    rt.spawn(plugins::reminders::run(app.clone()));
 
     {
         let cfg = app.cfg();

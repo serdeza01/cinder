@@ -94,6 +94,8 @@ pub struct App {
     pub upstream: Mutex<Option<UnboundedSender<Value>>>,
     /// Mods paused: traffic is relayed unchanged.
     pub safe: crate::safe_mode::SafeMode,
+    /// Reminders set with "Remind me".
+    pub reminders: crate::plugins::reminders::Reminders,
     /// When each mod last did something, and the errors caught.
     pub health: crate::health::Health,
 }
@@ -157,6 +159,7 @@ impl App {
             api_auth: Default::default(),
             upstream: Mutex::new(None),
             safe: crate::safe_mode::SafeMode::load(&paths_root),
+            reminders: crate::plugins::reminders::Reminders::load(&paths_root),
             health: crate::health::Health::load(&paths_root),
         }))
     }
