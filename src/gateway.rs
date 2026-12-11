@@ -38,6 +38,8 @@ pub fn is_upgrade(req: &Request<Incoming>) -> bool {
         .is_some_and(|v| v.eq_ignore_ascii_case("websocket"))
 }
 
+// `WebSocketConfig` is `#[non_exhaustive]` in recent tungstenite versions.
+#[allow(clippy::field_reassign_with_default)]
 fn ws_config() -> WebSocketConfig {
     let mut cfg = WebSocketConfig::default();
     cfg.max_message_size = Some(512 << 20);
@@ -64,11 +66,7 @@ fn forward_header(name: &HeaderName) -> bool {
 }
 
 pub async fn handle_upgrade(mut req: Request<Incoming>, host: String, app: Arc<App>) -> Result<Response<Body>> {
-    let key = req
-        .headers()
-        .get(header::SEC_WEBSOCKET_KEY)
-        .context("missing Sec-WebSocket-Key")?
-        .clone();
+    let key = req.headers().get(header::SEC_WEBSOCKET_KEY).context("missing Sec-WebSocket-Key")?.clone();
     let accept = derive_accept_key(key.as_bytes());
 
     let params = query_params(req.uri().query());
@@ -91,11 +89,7 @@ pub async fn handle_upgrade(mut req: Request<Incoming>, host: String, app: Arc<A
 
     let tcp = TcpStream::connect((host.as_str(), 443)).await?;
     tcp.set_nodelay(true)?;
-    let tls = app
-        .upstream_tls
-        .connect(ServerName::try_from(host.clone())?, tcp)
-        .await
-        .context("TLS to the gateway")?;
+    let tls = app.upstream_tls.connect(ServerName::try_from(host.clone())?, tcp).await.context("TLS to the gateway")?;
     let (upstream, _) = tokio_tungstenite::client_async_with_config(upstream_req, tls, Some(ws_config()))
         .await
         .context("WebSocket handshake with the gateway")?;
@@ -104,7 +98,8 @@ pub async fn handle_upgrade(mut req: Request<Incoming>, host: String, app: Arc<A
     tokio::spawn(async move {
         match on_upgrade.await {
             Ok(upgraded) => {
-                let client = WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, Some(ws_config())).await;
+                let client =
+                    WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, Some(ws_config())).await;
                 match relay(client, upstream, compression, transparent, &app).await {
                     Ok(()) => info!("gateway: connection closed"),
                     Err(e) => warn!("gateway: {e:#}"),

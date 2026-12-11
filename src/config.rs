@@ -31,10 +31,7 @@ impl Paths {
             None => {
                 let appdata = std::env::var_os("APPDATA").context("APPDATA is not set")?;
                 let local = std::env::var_os("LOCALAPPDATA").context("LOCALAPPDATA is not set")?;
-                (
-                    PathBuf::from(appdata).join("cinder"),
-                    PathBuf::from(local).join("cinder").join("attachments"),
-                )
+                (PathBuf::from(appdata).join("cinder"), PathBuf::from(local).join("cinder").join("attachments"))
             }
         };
         let paths = Self {

@@ -71,10 +71,8 @@ pub struct App {
 }
 
 fn random_token() -> String {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or_default();
+    let nanos =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
     let mut h = sha1_smol::Sha1::new();
     h.update(&nanos.to_le_bytes());
     h.update(&std::process::id().to_le_bytes());

@@ -251,9 +251,16 @@ mod tests {
 
     #[test]
     fn parses_attachment_urls() {
-        let k = AttachmentKey::from_request("cdn.discordapp.com", "/attachments/1/22/photo.png", Some("ex=1&is=2&hm=3")).unwrap();
+        let k =
+            AttachmentKey::from_request("cdn.discordapp.com", "/attachments/1/22/photo.png", Some("ex=1&is=2&hm=3"))
+                .unwrap();
         assert_eq!(k, AttachmentKey { attachment_id: 22, variant: "orig".into() });
-        let k = AttachmentKey::from_request("media.discordapp.net", "/attachments/1/22/photo.png", Some("ex=1&width=320&height=240&format=webp")).unwrap();
+        let k = AttachmentKey::from_request(
+            "media.discordapp.net",
+            "/attachments/1/22/photo.png",
+            Some("ex=1&width=320&height=240&format=webp"),
+        )
+        .unwrap();
         assert_eq!(k.variant, "media_w320_h240_fwebp");
         assert!(AttachmentKey::from_request("cdn.discordapp.com", "/avatars/1/abc.png", None).is_none());
     }

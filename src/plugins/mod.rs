@@ -80,10 +80,21 @@ fn process(app: &Arc<App>, t: &str, raw: &[u8]) -> Result<Option<Vec<Vec<u8>>>> 
             mutual_groups::on_ready(app, raw)?;
             return Ok(None);
         }
-        "MESSAGE_CREATE" | "MESSAGE_UPDATE" | "MESSAGE_DELETE" | "MESSAGE_DELETE_BULK" | "CHANNEL_CREATE"
-        | "CHANNEL_UPDATE" | "CHANNEL_DELETE" | "CHANNEL_RECIPIENT_ADD" | "CHANNEL_RECIPIENT_REMOVE"
-        | "TYPING_START" | "PRESENCE_UPDATE" | "READY_SUPPLEMENTAL" | "GUILD_MEMBER_LIST_UPDATE"
-        | "GUILD_MEMBERS_CHUNK" | "DELETED_ENTITY_IDS" => {}
+        "MESSAGE_CREATE"
+        | "MESSAGE_UPDATE"
+        | "MESSAGE_DELETE"
+        | "MESSAGE_DELETE_BULK"
+        | "CHANNEL_CREATE"
+        | "CHANNEL_UPDATE"
+        | "CHANNEL_DELETE"
+        | "CHANNEL_RECIPIENT_ADD"
+        | "CHANNEL_RECIPIENT_REMOVE"
+        | "TYPING_START"
+        | "PRESENCE_UPDATE"
+        | "READY_SUPPLEMENTAL"
+        | "GUILD_MEMBER_LIST_UPDATE"
+        | "GUILD_MEMBERS_CHUNK"
+        | "DELETED_ENTITY_IDS" => {}
         _ => return Ok(None),
     }
 
@@ -122,10 +133,7 @@ fn dispatch(app: &Arc<App>, t: &str, v: &mut Value) -> Result<Action> {
             if kept.is_empty() {
                 return Ok(Action::Pass);
             }
-            let mut events: Vec<Value> = kept
-                .into_iter()
-                .map(|m| dispatch_event("MESSAGE_UPDATE", &seq, m))
-                .collect();
+            let mut events: Vec<Value> = kept.into_iter().map(|m| dispatch_event("MESSAGE_UPDATE", &seq, m)).collect();
             if !remaining.is_empty() {
                 let mut bulk = d.clone();
                 bulk["ids"] = Value::Array(remaining);

@@ -47,7 +47,9 @@ pub struct Stored {
 pub enum Observed {
     Inserted,
     Unchanged,
-    Edited { old: String },
+    Edited {
+        old: String,
+    },
     /// Unknown and incomplete message (e.g. partial update): nothing stored.
     Skipped,
     /// Already marked as deleted: left untouched.
@@ -141,17 +143,20 @@ impl Store {
         let conn = self.conn.lock().unwrap();
         let Some(mut stored) = get_in(&conn, id)? else { return Ok(None) };
         if !stored.deleted {
-            conn.execute(
-                "UPDATE messages SET deleted_at = ?2 WHERE id = ?1",
-                params![id as i64, now_secs()],
-            )?;
+            conn.execute("UPDATE messages SET deleted_at = ?2 WHERE id = ?1", params![id as i64, now_secs()])?;
             stored.deleted = true;
         }
         Ok(Some(stored))
     }
 
     /// Deleted messages of a channel whose id is in `[lo, hi]` (optional bounds).
-    pub fn deleted_in_range(&self, channel_id: u64, lo: Option<u64>, hi: Option<u64>, limit: usize) -> Result<Vec<Stored>> {
+    pub fn deleted_in_range(
+        &self,
+        channel_id: u64,
+        lo: Option<u64>,
+        hi: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<Stored>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare_cached(
             "SELECT id, channel_id, content, json, deleted_at FROM messages
@@ -182,10 +187,9 @@ impl Store {
                AND (m.deleted_at IS NOT NULL OR m.id IN (SELECT message_id FROM edits))
              ORDER BY m.id DESC LIMIT ?2",
         )?;
-        let rows = stmt.query_map(
-            params![channel_id.map(|c| c as i64), limit as i64],
-            |r| Ok((row_to_stored(r)?, r.get::<_, bool>(5)?)),
-        )?;
+        let rows = stmt.query_map(params![channel_id.map(|c| c as i64), limit as i64], |r| {
+            Ok((row_to_stored(r)?, r.get::<_, bool>(5)?))
+        })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
@@ -238,7 +242,8 @@ impl Store {
 }
 
 fn get_in(conn: &Connection, id: u64) -> Result<Option<Stored>> {
-    let mut stmt = conn.prepare_cached("SELECT id, channel_id, content, json, deleted_at FROM messages WHERE id = ?1")?;
+    let mut stmt =
+        conn.prepare_cached("SELECT id, channel_id, content, json, deleted_at FROM messages WHERE id = ?1")?;
     Ok(stmt.query_row(params![id as i64], row_to_stored).optional()?)
 }
 
@@ -281,10 +286,7 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         assert_eq!(store.observe(&msg("100", "salut")).unwrap(), Observed::Inserted);
         assert_eq!(store.observe(&msg("100", "salut")).unwrap(), Observed::Unchanged);
-        assert_eq!(
-            store.observe(&msg("100", "salut toi")).unwrap(),
-            Observed::Edited { old: "salut".into() }
-        );
+        assert_eq!(store.observe(&msg("100", "salut toi")).unwrap(), Observed::Edited { old: "salut".into() });
         store.observe(&msg("100", "bye")).unwrap();
         assert_eq!(store.history(100).unwrap(), vec!["salut".to_string(), "salut toi".to_string()]);
 

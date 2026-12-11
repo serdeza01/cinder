@@ -107,3 +107,14 @@ cargo build --release
 ```
 
 `cinder.exe run -v` starts cinder with detailed logs in `%APPDATA%\cinder\cinder.log`.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md): every change goes through a branch, a pull request with CI, and is listed in the [CHANGELOG](CHANGELOG.md).
+
+## Credits
+
+- **[Vencord](https://github.com/Vendicated/Vencord)**: a huge thank you to the Vencord team and to the authors of its plugins. cinder's mods are modeled on Vencord's plugins (MessageLogger, SilentTyping, TypingIndicator, PlatformIndicators, MutualGroupDMs) and try to reproduce their behavior as closely as Phoenix allows. cinder does not contain Vencord code: Vencord patches the JavaScript of Discord's Electron client, while cinder is written from scratch in Rust and works on Phoenix's network traffic.
+- **Built 100% with [Claude Code](https://claude.com/claude-code)**: cinder was designed, written, tested and documented with Claude Code, Anthropic's AI coding agent, together with its maintainer.
+
+cinder is not affiliated with Discord Inc. or with Vencord.

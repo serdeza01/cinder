@@ -1,0 +1,40 @@
+# Changelog
+
+All notable changes to cinder are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+### Added
+- CI on every pull request: format check, clippy (warnings as errors), tests and release build.
+- `CONTRIBUTING.md`, pull request template and this changelog.
+- Credits to Vencord, and how cinder was built (with Claude Code), in the README.
+
+## [0.2.0] - 2026-12-11
+
+### Added
+- Tray icon with a menu to turn each mod on or off, forget the history, restart Discord, uninstall and quit.
+- One-click install: copies cinder, installs the local certificate, starts with Windows and makes the Discord shortcuts open Discord through cinder. Uninstall restores everything.
+- Watchdog: Discord Phoenix started without cinder is restarted through it.
+- Deleted images are tinted red.
+- `Release` workflow publishing `cinder.exe` on GitHub Releases.
+
+### Changed
+- Deleted messages are shown in a card with a red bar.
+- The mutual groups list is capped at 10 groups.
+- Everything (code, logs, menu, README) is in English.
+
+## [0.1.0] - 2026-12-11
+
+### Added
+- Local proxy for Discord Phoenix, with a certificate authority limited to Discord domains.
+- Message logger: previous versions of edited messages, deleted messages kept and inserted back in the history.
+- Attachment cache so deleted attachments stay visible.
+- Silent typing.
+- Typing indicator in the DM list.
+- Device indicators after names.
+- Mutual group DMs in profiles.
+- Forgetting the history with a 🗑️ reaction or `!cinder clear`.
+
+[Unreleased]: https://github.com/serdeza01/cinder/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/serdeza01/cinder/releases/tag/v0.2.0
+[0.1.0]: https://github.com/serdeza01/cinder/commit/e8f8de5
