@@ -13,6 +13,7 @@ pub mod mutual_groups;
 pub mod outgoing;
 pub mod presence;
 pub mod received;
+pub mod reminders;
 pub mod risky;
 #[cfg(test)]
 mod robustness;

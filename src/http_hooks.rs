@@ -147,6 +147,19 @@ impl Route {
         Route::Other
     }
 
+    /// The chat a request is about (opened, typed in, sent to…).
+    fn channel_id(&self) -> Option<u64> {
+        match self {
+            Route::Typing { channel_id }
+            | Route::MessageList { channel_id }
+            | Route::SendMessage { channel_id }
+            | Route::EditMessage { channel_id }
+            | Route::UploadSlots { channel_id }
+            | Route::Reaction { channel_id, .. } => Some(*channel_id),
+            _ => None,
+        }
+    }
+
     /// Routes whose JSON response is rewritten (an uncompressed response is then requested).
     fn rewrites_json(&self, app: &App) -> bool {
         let cfg = app.cfg();
@@ -188,6 +201,10 @@ pub async fn handle(req: Request<Incoming>, host: String, app: Arc<App>) -> Resu
     let path = parts.uri.path().to_string();
     let query = parts.uri.query().map(str::to_string);
     let route = Route::classify(&host, &parts.method, &path, query.as_deref());
+    if let Some(channel) = route.channel_id() {
+        // The chat you are in: reminders show there.
+        app.reminders.saw_channel(channel);
+    }
     if app.safe.is_active() {
         return relay_unchanged(parts, body, &host, &app, &route).await;
     }

@@ -49,6 +49,7 @@ pub const HELP: &str = "\
 • Profiles list the group DMs you share. `!cinder groups` lists them all here (in a DM), or `!cinder groups @someone`.
 • Trackers (utm_*, fbclid, si…) are removed from the links you send.
 • `;;name` inserts a saved text (tag), `[18:30]` becomes a timestamp in everyone's time zone.
+• Right-click a message → Apps → cinder → Remind me: cinder brings it back at the time you choose. `/cinder reminders` lists them.
 • `!cinder mods` lists the mods, `!cinder off typing` / `!cinder on typing` switches one, `!cinder settings` opens every option.
 • `!cinder version` shows cinder's version, `!cinder update` installs a new one (cinder also tells you when one is out).
 -# Easier: type `/cinder menu` for buttons, or right-click a message → Apps → cinder. This message is only visible to you.";
