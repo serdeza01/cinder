@@ -124,6 +124,11 @@
           <div class="desc">After installing or updating cinder, a short message from cinder in the first chat you open: what's new and how to open the panel. Only you see it.</div></div>
         <label class="switch"><input type="checkbox" data-path="general.welcome_messages"><span class="slider"></span></label>
       </div>
+      <div class="row" style="flex-direction: column; align-items: stretch;">
+        <div class="what"><div class="title">Mods turned off in some servers or chats only</div>
+          <div class="desc">Easier from Discord: <code>/cinder menu</code> → <b>Turn mods off here only</b>. Or one line each here: <code>server or chat id: mod, mod</code>, then <code># name</code> as a reminder. Mods that work this way: <span id="scopable"></span>.</div></div>
+        <textarea id="per-server" spellcheck="false" placeholder="123456789012345678: logger, keywords  # My server"></textarea>
+      </div>
       <div class="row" id="pause-row">
         <div class="what"><div class="title">Pause all mods</div>
           <div class="desc">Discord keeps working through cinder, without any change. Handy to check whether a problem comes from cinder.</div></div>
@@ -296,6 +301,8 @@ function render() {
   for (const input of document.querySelectorAll("[data-path]")) input.checked = get(s.settings, input.dataset.path);
   renderUpdate(s.update, s.version, s.os);
   renderSafe(s.safe_mode);
+  if (document.activeElement !== $("per-server")) $("per-server").value = (s.settings.per_server.off || []).join("\n");
+  $("scopable").textContent = (s.scopable || []).join(", ");
 }
 
 // What the Updates card says, and what its button does.
@@ -387,6 +394,7 @@ $("upd-action").addEventListener("click", async (e) => {
     await waitForVersionChange(from);
   }
 });
+$("per-server").addEventListener("change", (e) => save("per_server.off", e.target.value.split("\n").map((l) => l.trim()).filter(Boolean)));
 $("pause").addEventListener("click", async () => {
   if (!confirm("Pause every mod?\n\nDiscord keeps working through cinder, without any change, until you turn the mods back on.")) return;
   try { state = await api("POST", "safe-mode", { on: true }); render(); toast("Mods paused"); } catch (e) { toast("Failed: " + e.message, true); }

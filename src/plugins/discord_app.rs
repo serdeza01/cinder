@@ -24,7 +24,7 @@ use tracing::{info, warn};
 
 use crate::plugins::actions;
 use crate::plugins::commands::{self, next_snowflake, now_rfc3339};
-use crate::settings::{self, Category, Mod};
+use crate::settings::{self, scopes, Category, Mod};
 use crate::state::App;
 use crate::update;
 use crate::util::snowflake;
@@ -418,6 +418,7 @@ fn home(app: &App, note: Option<&str>) -> View {
                 "max_values": 1,
             })]),
             row(actions),
+            row(vec![button(SECONDARY, "Turn mods off here only", "📍", "cinder:here")]),
         ],
     }
 }
@@ -456,6 +457,75 @@ fn category_view(app: &App, category: Category, note: Option<&str>) -> View {
         button(SECONDARY, "Back", "◀️", "cinder:home"),
         button(PRIMARY, "All options", "⚙️", "cinder:settings"),
     ]));
+    View { content: content.trim_end().to_string(), components, embeds: Vec::new() }
+}
+
+/// Where "only here" applies: the server, or with `chat` this chat only.
+/// Returns its id, its name and what it is.
+fn place_for(app: &App, guild: Option<u64>, channel: u64, chat: bool) -> (u64, String, &'static str) {
+    match guild {
+        Some(guild) if !chat => {
+            (guild, crate::plugins::guilds::guild_name(app, guild).unwrap_or_else(|| "this server".into()), "server")
+        }
+        _ => {
+            let name = crate::plugins::guilds::describe_channel(app, channel)
+                .map(|(c, _)| format!("#{c}"))
+                .unwrap_or_else(|| "this chat".into());
+            (channel, name, "chat")
+        }
+    }
+}
+
+/// The mods that act on chats, with a button each to turn them off in this
+/// server (or chat) only.
+fn here_view(app: &App, guild: Option<u64>, channel: u64, chat: bool) -> View {
+    let cfg = app.cfg();
+    let (place, name, kind) = place_for(app, guild, channel, chat);
+    let off = scopes::off_in(&cfg, place);
+    let mods: Vec<Mod> = scopes::SCOPABLE
+        .iter()
+        .filter_map(|id| Mod::find(id))
+        .filter(|m| m.is_on(&cfg) || off.iter().any(|o| o == m.id()))
+        .collect();
+    let mut content = format!("📍 **Mods in {name}** · click a mod to turn it off here only\n");
+    if mods.is_empty() {
+        content.push_str("None of the mods that act on chats is on.");
+    }
+    for m in &mods {
+        let here = !off.iter().any(|o| o == m.id());
+        content.push_str(&if here {
+            format!("✅ **{}**\n", m.name())
+        } else {
+            format!("⛔ **{}** · off here\n", m.name())
+        });
+    }
+    let mut components: Vec<Value> = mods
+        .chunks(5)
+        .take(4)
+        .map(|chunk| {
+            row(chunk
+                .iter()
+                .map(|m| {
+                    let here = !off.iter().any(|o| o == m.id());
+                    button(
+                        if here { SUCCESS } else { SECONDARY },
+                        m.name(),
+                        if here { "✅" } else { "⛔" },
+                        &format!("cinder:here-toggle:{kind}:{}", m.id()),
+                    )
+                })
+                .collect())
+        })
+        .collect();
+    let mut nav = vec![button(SECONDARY, "Back", "◀️", "cinder:home")];
+    if guild.is_some() {
+        nav.push(if chat {
+            button(SECONDARY, "Whole server", "🏠", "cinder:here:server")
+        } else {
+            button(SECONDARY, "This channel only", "#️⃣", "cinder:here:chat")
+        });
+    }
+    components.push(row(nav));
     View { content: content.trim_end().to_string(), components, embeds: Vec::new() }
 }
 
@@ -839,6 +909,23 @@ fn component(app: &Arc<App>, payload: &Value, channel_id: Option<u64>) -> Reply 
                 "🔕 cinder will not show this message after updates anymore. To see it again: settings page → Discord.",
             ))
         }
+        ("here", kind) => {
+            let guild = snowflake(&payload["guild_id"]);
+            Reply::Update(here_view(app, guild, channel_id.unwrap_or_default(), kind == Some("chat")))
+        }
+        ("here-toggle", Some(kind)) => {
+            let id = parts.next().unwrap_or_default();
+            let guild = snowflake(&payload["guild_id"]);
+            let channel = channel_id.unwrap_or_default();
+            let chat = kind == "chat";
+            let (place, name, _) = place_for(app, guild, channel, chat);
+            if scopes::SCOPABLE.contains(&id) {
+                let off = scopes::off_in(&app.cfg(), place).iter().any(|o| o == id);
+                scopes::set(app, place, &name, id, !off);
+                info!("{id} {} in one {kind} (Discord panel)", if off { "back on" } else { "off" });
+            }
+            Reply::Update(here_view(app, guild, channel, chat))
+        }
         ("help", _) => Reply::Update(help_view()),
         ("readall", _) => {
             // The ack can take a moment: the panel says it started.
@@ -905,6 +992,25 @@ mod tests {
         assert!(whats_new().iter().all(|line| !line.contains("](")), "links are turned into text");
         assert_eq!(view.components.len(), 1);
         assert!(view.components[0]["components"].as_array().unwrap().len() <= 5);
+    }
+
+    #[test]
+    fn only_here_view_fits_discord_limits_and_toggles() {
+        let app = App::for_tests();
+        for m in Mod::all() {
+            settings::set_mod(&app, m, true);
+        }
+        for (guild, chat) in [(Some(5), false), (Some(5), true), (None, true)] {
+            let view = here_view(&app, guild, 9, chat);
+            assert!(view.components.len() <= 5);
+            assert!(view.content.chars().count() <= 2000);
+            for r in &view.components {
+                assert!(r["components"].as_array().unwrap().len() <= 5);
+            }
+        }
+        scopes::set(&app, 5, "Test", "logger", true);
+        assert!(here_view(&app, Some(5), 9, false).content.contains("⛔"));
+        assert!(!here_view(&app, Some(5), 9, true).content.contains("⛔"), "the channel has its own list");
     }
 
     #[test]

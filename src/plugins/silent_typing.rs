@@ -7,7 +7,7 @@ use tracing::debug;
 use crate::state::App;
 
 pub fn should_block(app: &App, channel_id: u64) -> bool {
-    if !app.cfg().silent_typing.enabled {
+    if !crate::settings::scopes::config_here(app, Some(channel_id), None).silent_typing.enabled {
         return false;
     }
     debug!("silent typing: typing indicator blocked (channel {channel_id})");

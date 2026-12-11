@@ -276,14 +276,17 @@ fn is_blocked(app: &App, user: u64) -> bool {
 
 /// A message from someone you blocked, to drop entirely.
 pub fn should_drop(app: &App, msg: &Value) -> bool {
-    app.cfg().mods.no_blocked_messages && snowflake(&msg["author"]["id"]).is_some_and(|u| is_blocked(app, u))
+    crate::settings::scopes::config_here(app, snowflake(&msg["channel_id"]), snowflake(&msg["guild_id"]))
+        .mods
+        .no_blocked_messages
+        && snowflake(&msg["author"]["id"]).is_some_and(|u| is_blocked(app, u))
 }
 
 static SPOILER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)\|\|(.+?)\|\|").unwrap());
 
 /// Likely-spam flag and spoilers. Returns whether the message changed.
 pub fn adjust_message(app: &App, msg: &mut Value) -> bool {
-    let cfg = app.cfg();
+    let cfg = crate::settings::scopes::config_here(app, snowflake(&msg["channel_id"]), snowflake(&msg["guild_id"]));
     let mut changed = false;
     if cfg.mods.show_likely_spam {
         if let Some(flags) = msg["author"]["public_flags"].as_u64().filter(|f| f & SPAMMER != 0) {
@@ -354,7 +357,7 @@ fn keyword_in(words: &[String], text: &str) -> Option<String> {
 
 /// A new message, before names are decorated: keywords and name history.
 pub fn observe_message(app: &App, msg: &Value) {
-    let cfg = app.cfg();
+    let cfg = crate::settings::scopes::config_here(app, snowflake(&msg["channel_id"]), snowflake(&msg["guild_id"]));
     let author = snowflake(&msg["author"]["id"]);
     let mine = author.is_some() && author == app.self_id();
     if cfg.mods.name_history && !mine {
@@ -378,7 +381,7 @@ pub fn observe_message(app: &App, msg: &Value) {
 
 /// A new message, as Phoenix got it: previews and missing parts to load.
 pub fn enrich_later(app: &Arc<App>, msg: &Value) {
-    let cfg = app.cfg();
+    let cfg = crate::settings::scopes::config_here(app, snowflake(&msg["channel_id"]), snowflake(&msg["guild_id"]));
     if cfg.mods.message_link_embeds || cfg.mods.fix_missing {
         let app = app.clone();
         let msg = msg.clone();
@@ -469,7 +472,7 @@ fn link_embed(app: &App, linked: &Value, url: &str) -> Value {
 /// Loads what a new message needs (linked messages, the replied message,
 /// mentioned users) and sends Phoenix the completed message.
 async fn enrich(app: &Arc<App>, mut msg: Value) -> Result<()> {
-    let cfg = app.cfg();
+    let cfg = crate::settings::scopes::config_here(app, snowflake(&msg["channel_id"]), snowflake(&msg["guild_id"]));
     let channel = snowflake(&msg["channel_id"]).unwrap_or_default();
     let content = msg["content"].as_str().unwrap_or_default().to_string();
     let mut changed = false;

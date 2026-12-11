@@ -13,6 +13,7 @@ All notable changes to cinder are listed here. The format follows [Keep a Change
 - **What's new in Discord**: after installing or updating cinder, the first chat you open gets a short message from cinder's app (only you see it), with what's new and a button to open the panel. It can be turned off.
 - **Backup**: export every setting to a file, and import it back (settings page).
 - **Beta versions**: turn on **Get beta versions** to also get pre-releases (`x.y.z-beta.n`).
+- **Per-server settings**: turn a mod off in one server, channel or DM only, from `/cinder menu` → **Turn mods off here only**, or on the settings page. Works for the 18 mods that act on chats (message logger, alerts, spoilers, previews, DeArrow, silent typing, sending mods).
 
 ### Fixed
 - Mods could crash on unexpected data from Discord (a field of another type than usual), found by the new tests: Fake Nitro's picker, Experiments, Show hidden channels, the status mods, Reveal spoilers and the mods that change sent messages.
