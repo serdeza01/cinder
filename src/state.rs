@@ -1,7 +1,7 @@
 //! Shared proxy state.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -70,6 +70,8 @@ pub struct App {
     pub injector: Mutex<Option<UnboundedSender<Injected>>>,
     /// Secret for the local control commands (written to `control.token`).
     pub control_token: String,
+    /// Bumped at each change of settings, so that the tray menu can follow.
+    pub cfg_version: AtomicU64,
 }
 
 fn random_token() -> String {
@@ -119,6 +121,7 @@ impl App {
             channels_fetching: AtomicBool::new(false),
             injector: Mutex::new(None),
             control_token: random_token(),
+            cfg_version: AtomicU64::new(0),
         }))
     }
 
@@ -137,6 +140,7 @@ impl App {
             *guard = new.clone();
             new
         };
+        self.cfg_version.fetch_add(1, Ordering::Relaxed);
         if let Err(e) = new.save(&self.paths.config) {
             warn!("cannot save the config: {e:#}");
         }

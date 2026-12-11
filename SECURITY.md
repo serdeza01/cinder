@@ -20,4 +20,4 @@ These are the properties that a vulnerability would break. If you find a way aro
 - **Only Discord Phoenix goes through cinder.** cinder listens on `127.0.0.1` only, and Phoenix is started with `--proxy-server`. Nothing else on the system uses the proxy.
 - **Nothing is sent anywhere except to Discord.** Your token stays in memory and is only sent to `discord.com`, like Phoenix does. cinder has no telemetry and no update check.
 - **Nothing sensitive is logged.** Logs never contain message contents, tokens or request headers.
-- **The local control endpoint requires a token.** Only cinder itself, which can read `control.token` in its data folder, can tell a running cinder to quit or restart Discord.
+- **The settings page and the local control commands require a token.** cinder generates it at each start, writes it to `control.token` in its data folder and puts it in the address it opens in your browser. Websites cannot read it, and the page refuses requests whose `Host` is not `127.0.0.1` or `localhost` (DNS rebinding).

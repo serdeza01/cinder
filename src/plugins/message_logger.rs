@@ -156,7 +156,11 @@ fn keep_deleted(app: &App, id: u64, event: &Value) -> Result<Option<Value>> {
     let stored = app.store.mark_deleted(id)?.unwrap_or(stored);
     let history = if cfg.log_edits { app.store.history(id)? } else { Vec::new() };
 
-    let mut msg = deleted_view(&stored, &history, cfg);
+    let ghost = cfg.flag_ghost_pings && pings(&stored.json, app.self_id());
+    if ghost {
+        info!("👻 ghost ping kept (channel {})", stored.channel_id);
+    }
+    let mut msg = deleted_view(&stored, &history, cfg, ghost);
     if msg.get("channel_id").is_none() {
         msg["channel_id"] = Value::String(stored.channel_id.to_string());
     }
@@ -167,7 +171,19 @@ fn keep_deleted(app: &App, id: u64, event: &Value) -> Result<Option<Value>> {
 }
 
 /// A deleted message as shown again in Phoenix.
-pub fn deleted_view(stored: &Stored, history: &[String], cfg: &MessageLoggerConfig) -> Value {
+/// Did this message mention you? Once deleted, it is a "ghost ping".
+pub fn pings(msg: &Value, me: Option<u64>) -> bool {
+    let Some(me) = me else { return false };
+    if snowflake(&msg["author"]["id"]) == Some(me) {
+        return false;
+    }
+    msg["mention_everyone"].as_bool() == Some(true)
+        || msg["mentions"].as_array().is_some_and(|list| list.iter().any(|u| snowflake(&u["id"]) == Some(me)))
+}
+
+const GHOST_PING: &str = "👻 ghost ping: you were mentioned";
+
+pub fn deleted_view(stored: &Stored, history: &[String], cfg: &MessageLoggerConfig, ghost: bool) -> Value {
     let mut msg = stored.json.clone();
     if cfg.deleted_style == DeletedStyle::Embed {
         // Text in a card with a red bar, no code block (nothing to copy).
@@ -181,7 +197,7 @@ pub fn deleted_view(stored: &Stored, history: &[String], cfg: &MessageLoggerConf
         let mut card = json!({
             "type": "rich",
             "color": DELETED_COLOR,
-            "footer": { "text": "Deleted message" },
+            "footer": { "text": if ghost { format!("Deleted message · {GHOST_PING}") } else { "Deleted message".into() } },
         });
         if !desc.is_empty() {
             card["description"] = Value::String(desc);
@@ -193,7 +209,12 @@ pub fn deleted_view(stored: &Stored, history: &[String], cfg: &MessageLoggerConf
         msg["embeds"] = Value::Array(embeds);
         msg["content"] = Value::String(String::new());
     } else {
-        msg["content"] = Value::String(decorate(&stored.content, history, true, cfg, &stored.json));
+        let mut content = decorate(&stored.content, history, true, cfg, &stored.json);
+        if ghost {
+            content.push_str("\n-# ");
+            content.push_str(GHOST_PING);
+        }
+        msg["content"] = Value::String(content);
     }
     if cfg.deleted_style != DeletedStyle::Subtext {
         // Previous versions are already shown: no "(edited)" label.
@@ -354,7 +375,8 @@ pub fn patch_message_list(app: &App, channel_id: u64, query: Option<&str>, body:
                     continue;
                 }
                 let history = if cfg.log_edits { app.store.history(stored.id)? } else { Vec::new() };
-                msgs.push(deleted_view(&stored, &history, cfg));
+                let ghost = cfg.flag_ghost_pings && pings(&stored.json, app.self_id());
+                msgs.push(deleted_view(&stored, &history, cfg, ghost));
                 inserted += 1;
             }
             if inserted > 0 {
@@ -384,6 +406,37 @@ mod tests {
             "attachments": [{"id": "77", "url": "https://cdn.discordapp.com/attachments/10/77/a.png?ex=1", "proxy_url": "https://media.discordapp.net/attachments/10/77/a.png?ex=1"}],
             "embeds": []
         })
+    }
+
+    #[test]
+    fn detects_ghost_pings() {
+        let mut m = msg("1", "hey <@7>");
+        assert!(!pings(&m, Some(7)), "no mention data");
+        m["mentions"] = json!([{ "id": "7" }]);
+        assert!(pings(&m, Some(7)));
+        assert!(!pings(&m, Some(8)));
+        assert!(!pings(&m, None));
+        let mut everyone = msg("2", "@everyone");
+        everyone["mention_everyone"] = json!(true);
+        assert!(pings(&everyone, Some(7)));
+        // Your own message is not a ghost ping.
+        assert!(!pings(&everyone, Some(5)));
+    }
+
+    #[test]
+    fn marks_ghost_pings_in_every_style() {
+        let stored = Stored { id: 1, channel_id: 10, content: "hey".into(), json: msg("1", "hey"), deleted: true };
+        let mut cfg = MessageLoggerConfig::default();
+        for style in [DeletedStyle::Ansi, DeletedStyle::Diff, DeletedStyle::Subtext] {
+            cfg.deleted_style = style;
+            let view = deleted_view(&stored, &[], &cfg, true);
+            assert!(view["content"].as_str().unwrap().ends_with(GHOST_PING), "{style:?}");
+            let view = deleted_view(&stored, &[], &cfg, false);
+            assert!(!view["content"].as_str().unwrap().contains("ghost"), "{style:?}");
+        }
+        cfg.deleted_style = DeletedStyle::Embed;
+        let view = deleted_view(&stored, &[], &cfg, true);
+        assert!(view["embeds"][0]["footer"]["text"].as_str().unwrap().contains("ghost ping"));
     }
 
     #[test]

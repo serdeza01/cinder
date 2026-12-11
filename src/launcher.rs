@@ -5,6 +5,7 @@
 //! Phoenix is started some other way (old shortcut, `discord://` link, update),
 //! the watchdog restarts it through cinder.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -102,6 +103,91 @@ mod platform {
         exe.starts_with(&install.root)
             && exe.parent().and_then(|p| p.file_name()).is_some_and(|n| n.to_string_lossy().starts_with("phoenix-"))
     }
+
+    /// Ids of the processes whose executable is named `name` (case-insensitive).
+    /// A Toolhelp snapshot only lists names: it is much cheaper than reading
+    /// every process's path and command line.
+    pub fn pids_named(name: &std::ffi::OsStr) -> Vec<u32> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+        };
+
+        let lower = |c: u16| if (u16::from(b'A')..=u16::from(b'Z')).contains(&c) { c + 32 } else { c };
+        let wanted: Vec<u16> = name.encode_wide().map(lower).collect();
+        let mut pids = Vec::new();
+        // SAFETY: the snapshot handle is checked and closed, and the entry is a
+        // plain struct whose size is set as the API requires.
+        unsafe {
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snapshot == INVALID_HANDLE_VALUE {
+                return pids;
+            }
+            let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+            entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+            let mut ok = Process32FirstW(snapshot, &mut entry);
+            while ok != 0 {
+                let len = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(entry.szExeFile.len());
+                let exe = &entry.szExeFile[..len];
+                if exe.len() == wanted.len() && exe.iter().zip(&wanted).all(|(a, b)| lower(*a) == *b) {
+                    pids.push(entry.th32ProcessID);
+                }
+                ok = Process32NextW(snapshot, &mut entry);
+            }
+            CloseHandle(snapshot);
+        }
+        pids
+    }
+
+    /// Ids of the processes that own a window and whose executable is named
+    /// `name`. Listing windows costs a fraction of listing processes. `cache`
+    /// remembers, for each window owner, whether its executable has that name.
+    pub fn window_owners_named(name: &std::ffi::OsStr, cache: &mut HashMap<u32, bool>) -> Vec<u32> {
+        use std::collections::HashSet;
+        use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId};
+
+        unsafe extern "system" fn collect(hwnd: HWND, owners: LPARAM) -> BOOL {
+            let owners = &mut *(owners as *mut HashSet<u32>);
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            owners.insert(pid);
+            1
+        }
+
+        let mut owners: HashSet<u32> = HashSet::new();
+        // SAFETY: the callback only runs during the call, while `owners` lives.
+        unsafe {
+            EnumWindows(Some(collect), &mut owners as *mut HashSet<u32> as LPARAM);
+        }
+        cache.retain(|pid, _| owners.contains(pid));
+        owners.into_iter().filter(|pid| *cache.entry(*pid).or_insert_with(|| image_named(*pid, name))).collect()
+    }
+
+    /// Is the executable of process `pid` named `name`?
+    fn image_named(pid: u32, name: &std::ffi::OsStr) -> bool {
+        use std::os::windows::ffi::OsStringExt;
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        // SAFETY: the handle is checked and closed, the buffer outlives the call.
+        let ok = unsafe {
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if process.is_null() {
+                return false;
+            }
+            let ok = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len);
+            CloseHandle(process);
+            ok != 0
+        };
+        let path = PathBuf::from(std::ffi::OsString::from_wide(&buf[..len as usize]));
+        ok && path.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name))
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -193,6 +279,20 @@ mod platform {
     pub fn owns(install: &PhoenixInstall, exe: &Path) -> bool {
         exe.starts_with(&install.root)
     }
+
+    /// Ids of the processes named `name`, without reading their paths and
+    /// command lines.
+    pub fn pids_named(name: &std::ffi::OsStr) -> Vec<u32> {
+        let Ok(mut sys) = System::new() else { return Vec::new() };
+        sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+        sys.processes().iter().filter(|(_, p)| p.name() == name).map(|(pid, _)| pid.as_u32()).collect()
+    }
+
+    /// Windows cannot be listed cheaply without extra permissions on macOS:
+    /// the watchdog relies on its regular full scans.
+    pub fn window_owners_named(_name: &std::ffi::OsStr, _cache: &mut HashMap<u32, bool>) -> Vec<u32> {
+        Vec::new()
+    }
 }
 
 #[cfg(windows)]
@@ -224,10 +324,11 @@ struct Processes {
 }
 
 impl Processes {
-    fn new() -> Self {
-        let kind = ProcessRefreshKind::new().with_exe(UpdateKind::OnlyIfNotSet).with_cmd(UpdateKind::OnlyIfNotSet);
-        let sys = System::new_with_specifics(RefreshKind::new().with_processes(kind));
-        Self { sys, kind }
+    fn new() -> Result<Self> {
+        let kind = ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet).with_cmd(UpdateKind::OnlyIfNotSet);
+        let sys = System::new_with_specifics(RefreshKind::nothing().with_processes(kind))
+            .map_err(|e| anyhow::anyhow!("cannot list processes: {e}"))?;
+        Ok(Self { sys, kind })
     }
 
     fn phoenix(&mut self, install: &PhoenixInstall) -> Vec<PhoenixProcess> {
@@ -248,6 +349,82 @@ impl Processes {
     fn kill(&mut self, install: &PhoenixInstall) -> usize {
         let pids: Vec<sysinfo::Pid> = self.phoenix(install).iter().map(|p| p.pid).collect();
         pids.iter().filter(|pid| self.sys.process(**pid).is_some_and(|p| p.kill())).count()
+    }
+
+    /// For each of `pids` whose executable is known: was it started as
+    /// Phoenix's main process without cinder?
+    fn verdicts(&mut self, install: &PhoenixInstall, pids: &[u32], flag: &str) -> Vec<(u32, bool)> {
+        let pids: Vec<sysinfo::Pid> = pids.iter().map(|p| sysinfo::Pid::from_u32(*p)).collect();
+        self.sys.refresh_processes_specifics(ProcessesToUpdate::Some(&pids), true, self.kind);
+        pids.iter()
+            .filter_map(|pid| {
+                let p = self.sys.process(*pid)?;
+                let exe = p.exe()?;
+                let detached = install.is_main(exe) && !format!("{:?}", p.cmd()).contains(flag);
+                Some((pid.as_u32(), detached))
+            })
+            .collect()
+    }
+}
+
+/// What the watchdog checks every second.
+///
+/// Listing the processes takes several milliseconds on a busy computer (the
+/// system returns every thread too), which is too much to do every second.
+/// So every second the watchdog only looks at the owners of windows, which is
+/// almost free, and lists every process from time to time in case Phoenix
+/// runs without a window. A process is inspected once, when it appears.
+struct Watch {
+    procs: Processes,
+    /// Inspected processes: started as Phoenix without cinder?
+    verdicts: HashMap<u32, bool>,
+    flag: String,
+    last_full_scan: Option<Instant>,
+    /// Owners of windows: is their executable named like Phoenix's?
+    window_owners: HashMap<u32, bool>,
+}
+
+/// How often the watchdog lists every process.
+const FULL_SCAN_EVERY: Duration = Duration::from_secs(if cfg!(windows) { 10 } else { 2 });
+
+impl Watch {
+    fn new() -> Result<Self> {
+        Ok(Self {
+            procs: Processes::new()?,
+            verdicts: HashMap::new(),
+            flag: String::new(),
+            last_full_scan: None,
+            window_owners: HashMap::new(),
+        })
+    }
+
+    /// Forgets what was seen, after Phoenix was restarted.
+    fn reset(&mut self) {
+        self.verdicts.clear();
+        self.last_full_scan = None;
+    }
+
+    /// Is Phoenix running without cinder?
+    fn detached(&mut self, install: &PhoenixInstall, flag: &str) -> bool {
+        if self.flag != flag {
+            self.reset();
+            self.flag = flag.to_string();
+        }
+        let Some(name) = install.exe.file_name() else { return false };
+        let pids = if self.last_full_scan.is_none_or(|t| t.elapsed() >= FULL_SCAN_EVERY) {
+            self.last_full_scan = Some(Instant::now());
+            let pids = platform::pids_named(name);
+            self.verdicts.retain(|pid, _| pids.contains(pid));
+            pids
+        } else {
+            platform::window_owners_named(name, &mut self.window_owners)
+        };
+        let new: Vec<u32> = pids.into_iter().filter(|pid| !self.verdicts.contains_key(pid)).collect();
+        if !new.is_empty() {
+            let verdicts = self.procs.verdicts(install, &new, flag);
+            self.verdicts.extend(verdicts);
+        }
+        self.verdicts.values().any(|detached| *detached)
     }
 }
 
@@ -295,7 +472,7 @@ pub fn launch(cfg: &LauncherConfig, port: u16, extra_args: &[&str]) -> Result<()
 pub fn ensure_running(app: &App, extra_args: &[&str]) -> Result<()> {
     let cfg = app.cfg();
     let install = locate(&cfg.launcher)?;
-    let mut procs = Processes::new();
+    let mut procs = Processes::new()?;
     let flag = proxy_flag(cfg.proxy.port);
     if procs.phoenix(&install).iter().any(|p| p.main && !p.cmd.contains(&flag)) {
         let n = procs.kill(&install);
@@ -310,7 +487,7 @@ pub fn ensure_running(app: &App, extra_args: &[&str]) -> Result<()> {
 pub fn restart_without_cinder(app: &App) -> Result<()> {
     let cfg = app.cfg();
     let install = locate(&cfg.launcher)?;
-    let mut procs = Processes::new();
+    let mut procs = Processes::new()?;
     let flag = proxy_flag(cfg.proxy.port);
     if !procs.phoenix(&install).iter().any(|p| p.main && p.cmd.contains(&flag)) {
         return Ok(());
@@ -329,10 +506,16 @@ pub fn spawn_watchdog(app: Arc<App>) {
     std::thread::Builder::new()
         .name("cinder-watchdog".into())
         .spawn(move || {
-            let mut procs = Processes::new();
+            let mut watch = match Watch::new() {
+                Ok(watch) => watch,
+                Err(e) => {
+                    warn!("watchdog disabled: {e:#}");
+                    return;
+                }
+            };
             let mut last_restart: Option<Instant> = None;
             loop {
-                std::thread::sleep(Duration::from_millis(800));
+                std::thread::sleep(Duration::from_secs(1));
                 let cfg = app.cfg();
                 if !cfg.general.auto_attach {
                     continue;
@@ -341,14 +524,13 @@ pub fn spawn_watchdog(app: Arc<App>) {
                     continue;
                 }
                 let Ok(install) = locate(&cfg.launcher) else { continue };
-                let flag = proxy_flag(cfg.proxy.port);
-                let detached = procs.phoenix(&install).iter().any(|p| p.main && !p.cmd.contains(&flag));
-                if detached {
+                if watch.detached(&install, &proxy_flag(cfg.proxy.port)) {
                     info!("Discord Phoenix was started without cinder: restarting it through cinder");
                     last_restart = Some(Instant::now());
                     if let Err(e) = ensure_running(&app, &[]) {
                         warn!("restarting Discord Phoenix: {e:#}");
                     }
+                    watch.reset();
                 }
             }
         })
@@ -384,5 +566,44 @@ mod tests {
             std::ffi::OsString::from("--proxy-server=http://127.0.0.1:47815"),
         ];
         assert!(format!("{args:?}").contains(&proxy_flag(47815)));
+    }
+}
+
+/// `cargo test --release -- --ignored --nocapture watchdog_cost` measures what
+/// the watchdog costs each second.
+#[cfg(test)]
+mod bench {
+    use super::*;
+
+    fn per_call(mut f: impl FnMut()) -> Duration {
+        f();
+        let start = Instant::now();
+        for _ in 0..50 {
+            f();
+        }
+        start.elapsed() / 50
+    }
+
+    #[test]
+    #[ignore = "benchmark"]
+    fn watchdog_cost() {
+        let install = locate(&LauncherConfig::default()).unwrap_or(PhoenixInstall {
+            root: PathBuf::from("/nowhere"),
+            exe: PathBuf::from(if cfg!(windows) { "/nowhere/Discord.exe" } else { "/nowhere/Discord" }),
+        });
+        let flag = proxy_flag(47815);
+        let mut procs = Processes::new().unwrap();
+        let full = per_call(|| {
+            procs.phoenix(&install);
+        });
+        let mut watch = Watch::new().unwrap();
+        let cached = per_call(|| {
+            watch.detached(&install, &flag);
+        });
+        eprintln!(
+            "BENCH full scan {full:?}, watchdog check {cached:?}, detached: {}, verdicts: {:?}",
+            watch.detached(&install, &flag),
+            watch.verdicts
+        );
     }
 }

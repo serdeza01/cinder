@@ -1,9 +1,11 @@
 //! Plugins act on gateway events and on some API responses, never on the
 //! Phoenix binary.
 
+pub mod clean_links;
 pub mod commands;
 pub mod message_logger;
 pub mod mutual_groups;
+pub mod outgoing;
 pub mod presence;
 pub mod silent_typing;
 pub mod typing;
@@ -93,8 +95,9 @@ fn process(app: &Arc<App>, t: &str, raw: &[u8]) -> Result<Option<Vec<Vec<u8>>>> 
         | "PRESENCE_UPDATE"
         | "READY_SUPPLEMENTAL"
         | "GUILD_MEMBER_LIST_UPDATE"
-        | "GUILD_MEMBERS_CHUNK"
-        | "DELETED_ENTITY_IDS" => {}
+        | "GUILD_MEMBERS_CHUNK" => {}
+        // Only read to log its shape.
+        "DELETED_ENTITY_IDS" if app.verbose => {}
         _ => return Ok(None),
     }
 
