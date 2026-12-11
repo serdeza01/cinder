@@ -20,6 +20,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::plugins::mutual_groups;
+use crate::settings::{self, Mod};
 use crate::state::App;
 use crate::store::Stored;
 use crate::util::snowflake;
@@ -42,7 +43,8 @@ pub const HELP: &str = "\
 • ✍️ shows who is typing in your DM list.
 • 💻 📱 🌐 🎮 after a name show which devices someone is using.
 • Profiles list the group DMs you share. `!cinder groups` lists them all here (in a DM), or `!cinder groups @someone`.
--# Turn mods on or off from the cinder icon near the clock. This message is only visible to you.";
+• `!cinder mods` lists the mods, `!cinder off typing` / `!cinder on typing` switches one, `!cinder settings` opens every option.
+-# Also from the cinder icon near the clock. This message is only visible to you.";
 
 pub fn is_trash_emoji(emoji: &str) -> bool {
     emoji.trim_end_matches('\u{fe0f}') == "🗑"
@@ -136,9 +138,35 @@ pub fn run(app: &App, channel_id: u64, content: &str) -> Result<(String, Duratio
             let n = forget_all(app, None)?;
             format!("🧹 cinder forgot {n} deleted or edited message(s) everywhere.")
         }
+        ["mods"] => return Ok((mods_message(app), LIST_TTL)),
+        [state @ ("on" | "off"), name] => match Mod::find(name) {
+            Some(m) => {
+                let on = *state == "on";
+                settings::set_mod(app, m, on);
+                info!("{} {} (command)", m.id(), if on { "on" } else { "off" });
+                format!("{} **{}**: {}.", if on { "✅" } else { "⬜" }, m.label(), if on { "on" } else { "off" })
+            }
+            None => return Ok((format!("❓ Unknown mod `{name}`.\n{}", mods_message(app)), LIST_TTL)),
+        },
+        ["settings"] => {
+            settings::web::open_page(app);
+            "⚙️ cinder's settings are open in your browser.".to_string()
+        }
         _ => return Ok((HELP.to_string(), LIST_TTL)),
     };
     Ok((text, REPLY_TTL))
+}
+
+/// Every mod, on or off, and how to switch them.
+fn mods_message(app: &App) -> String {
+    let cfg = app.cfg();
+    let mut text = String::from("**cinder mods**\n");
+    for m in Mod::ALL {
+        let mark = if m.is_on(&cfg) { "✅" } else { "⬜" };
+        text.push_str(&format!("{mark} `{}` {}\n", m.id(), m.label()));
+    }
+    text.push_str("-# `!cinder on <mod>` or `!cinder off <mod>` to switch one, `!cinder settings` for every option.");
+    text
 }
 
 fn next_snowflake() -> u64 {
@@ -191,6 +219,20 @@ pub fn reply(app: &Arc<App>, channel_id: u64, text: &str, nonce: Value, ttl: Dur
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switches_mods_on_and_off() {
+        let app = App::for_tests();
+        let (text, _) = run(&app, 1, "!cinder off typing").unwrap();
+        assert!(text.contains("off"), "{text}");
+        assert!(!Mod::TypingIndicator.is_on(&app.cfg()));
+        run(&app, 1, "!cinder ON Typing").unwrap();
+        assert!(Mod::TypingIndicator.is_on(&app.cfg()));
+        let (text, _) = run(&app, 1, "!cinder off nothing").unwrap();
+        assert!(text.contains("Unknown mod"), "{text}");
+        let (text, _) = run(&app, 1, "!cinder mods").unwrap();
+        assert_eq!(text.matches('✅').count() + text.matches('⬜').count(), Mod::ALL.len());
+    }
 
     #[test]
     fn recognizes_trash_and_commands() {
