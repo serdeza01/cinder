@@ -1,6 +1,6 @@
 [package]
 name = "cinder"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 description = "Client mod for Discord Phoenix, through a local proxy limited to Discord domains"
 authors = ["serdeza (https://github.com/serdeza01)"]

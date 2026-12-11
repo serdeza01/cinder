@@ -4,6 +4,8 @@ All notable changes to cinder are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-11
+
 41 new mods (48 in all), and buttons in Discord.
 
 ### Added
@@ -105,7 +107,8 @@ cinder is now open source, with a settings page, three new mods and Discord PTB,
 - Mutual group DMs in profiles.
 - Forgetting the history with a 🗑️ reaction or `!cinder clear`.
 
-[Unreleased]: https://github.com/serdeza01/cinder/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/serdeza01/cinder/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/serdeza01/cinder/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/serdeza01/cinder/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/serdeza01/cinder/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/serdeza01/cinder/releases/tag/v0.2.0
