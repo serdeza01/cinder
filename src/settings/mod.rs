@@ -16,16 +16,18 @@ pub enum Mod {
     TypingIndicator,
     DeviceIcons,
     MutualGroups,
+    CleanLinks,
 }
 
 impl Mod {
-    pub const ALL: [Mod; 6] = [
+    pub const ALL: [Mod; 7] = [
         Mod::MessageLogger,
         Mod::Attachments,
         Mod::SilentTyping,
         Mod::TypingIndicator,
         Mod::DeviceIcons,
         Mod::MutualGroups,
+        Mod::CleanLinks,
     ];
 
     /// Name used by `!cinder on|off` and the settings page.
@@ -37,6 +39,7 @@ impl Mod {
             Mod::TypingIndicator => "typing",
             Mod::DeviceIcons => "devices",
             Mod::MutualGroups => "groups",
+            Mod::CleanLinks => "links",
         }
     }
 
@@ -49,6 +52,7 @@ impl Mod {
             Mod::TypingIndicator => &["typing-indicator", "typingindicator"],
             Mod::DeviceIcons => &["device", "platforms", "platform-indicators"],
             Mod::MutualGroups => &["mutual-groups", "mutual"],
+            Mod::CleanLinks => &["clean-links", "clearurls", "tracking"],
         }
     }
 
@@ -61,6 +65,7 @@ impl Mod {
             Mod::TypingIndicator => "Show who is typing in my DM list",
             Mod::DeviceIcons => "Show device icons (💻 📱 🌐)",
             Mod::MutualGroups => "Show mutual groups in profiles",
+            Mod::CleanLinks => "Remove trackers from links I send",
         }
     }
 
@@ -77,6 +82,7 @@ impl Mod {
             Mod::TypingIndicator => cfg.typing_indicator.dms || cfg.typing_indicator.groups,
             Mod::DeviceIcons => cfg.platform_indicators.enabled,
             Mod::MutualGroups => cfg.mutual_groups.enabled,
+            Mod::CleanLinks => cfg.clean_links.enabled,
         }
     }
 
@@ -91,6 +97,7 @@ impl Mod {
             }
             Mod::DeviceIcons => cfg.platform_indicators.enabled = on,
             Mod::MutualGroups => cfg.mutual_groups.enabled = on,
+            Mod::CleanLinks => cfg.clean_links.enabled = on,
         }
     }
 }

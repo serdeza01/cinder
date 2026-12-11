@@ -19,11 +19,12 @@ Mods for **Discord Phoenix**, Discord's new native client written in Rust. Think
 | **Typing indicator** | "✍️ typing…" appears in your DM list when someone is typing to you, and ✍️ before the name of a group DM where someone is typing. |
 | **Device indicators** | 💻 desktop, 📱 mobile, 🌐 web, 🎮 console right after people's names (messages, DM list, member list). |
 | **Mutual groups** | Profiles list the group DMs you share with that person, as clickable links, at the end of their bio: the first 10, the others behind a spoiler you click to show. `!cinder groups` in a DM (or `!cinder groups @someone`) lists them all in the chat. |
+| **Clean links** | Tracking parameters (`utm_*`, `fbclid`, YouTube and Spotify `si`, X `s`/`t`…) are removed from the links you send or edit, like Vencord's ClearURLs. Only the link changes. |
 
 ### Turning mods on or off
 
 - **Settings page**: click **Settings…** in the cinder menu (or type `!cinder settings` in Discord). It opens in your browser, served by cinder on your own computer, with every mod and every option. Changes apply right away.
-- **In Discord**: `!cinder mods` lists the mods, `!cinder off typing` or `!cinder on typing` switches one (`logger`, `attachments`, `silent-typing`, `typing`, `devices`, `groups`).
+- **In Discord**: `!cinder mods` lists the mods, `!cinder off typing` or `!cinder on typing` switches one (`logger`, `attachments`, `silent-typing`, `typing`, `devices`, `groups`, `links`).
 - **Cinder menu**: near the clock on Windows, in the menu bar on macOS.
 
 ### Forgetting the history

@@ -15,7 +15,7 @@ use hyper::body::{Frame, Incoming};
 use tracing::{debug, info, warn};
 
 use crate::cdn_cache::{self, AttachmentKey};
-use crate::plugins::{commands, message_logger, mutual_groups, silent_typing};
+use crate::plugins::{commands, message_logger, mutual_groups, outgoing, silent_typing};
 use crate::state::App;
 use crate::util::{percent_decode, snowflake};
 
@@ -35,6 +35,7 @@ pub enum Route {
     Typing { channel_id: u64 },
     MessageList { channel_id: u64 },
     SendMessage { channel_id: u64 },
+    EditMessage,
     Reaction { channel_id: u64, message_id: u64, emoji: String },
     Profile { user_id: u64 },
     Attachment(AttachmentKey),
@@ -77,6 +78,7 @@ impl Route {
                 ("POST", ["channels", c, "messages"]) => {
                     id(c).map_or(Route::Other, |channel_id| Route::SendMessage { channel_id })
                 }
+                ("PATCH", ["channels", _, "messages", _]) => Route::EditMessage,
                 ("PUT", ["channels", c, "messages", m, "reactions", emoji, "@me"]) => match (id(c), id(m)) {
                     (Some(channel_id), Some(message_id)) => {
                         Route::Reaction { channel_id, message_id, emoji: percent_decode(emoji) }
@@ -162,6 +164,11 @@ pub async fn handle(req: Request<Incoming>, host: String, app: Arc<App>) -> Resu
             return Ok(resp);
         }
     }
+    // Messages you send or edit: links cleaned…
+    let body_bytes = match route {
+        Route::SendMessage { .. } | Route::EditMessage => outgoing::rewrite(&app, &parts.headers, body_bytes),
+        _ => body_bytes,
+    };
 
     // Attachments of deleted messages carry a marker: it is removed before
     // going to Discord, and the image is tinted red on the way back.

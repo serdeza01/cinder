@@ -45,6 +45,7 @@ pub const HELP: &str = "\
 • ✍️ shows who is typing in your DM list.
 • 💻 📱 🌐 🎮 after a name show which devices someone is using.
 • Profiles list the group DMs you share. `!cinder groups` lists them all here (in a DM), or `!cinder groups @someone`.
+• Trackers (utm_*, fbclid, si…) are removed from the links you send.
 • `!cinder mods` lists the mods, `!cinder off typing` / `!cinder on typing` switches one, `!cinder settings` opens every option.
 -# Also from the cinder icon near the clock. This message is only visible to you.";
 
