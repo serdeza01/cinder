@@ -7,6 +7,8 @@ All notable changes to cinder are listed here. The format follows [Keep a Change
 ### Added
 - cinder is now open source under the Apache License 2.0, with a NOTICE file crediting its creator.
 - Contribution rules: protected `main`, required review and CI, Conventional Commits PR titles (checked), issue templates, security policy, code of conduct, Dependabot.
+- Settings page: **Settings…** in the cinder menu, or `!cinder settings`, opens every mod and every option in your browser (served by cinder on 127.0.0.1, protected by a token). Changes apply right away, and the menu follows.
+- `!cinder mods`, `!cinder on <mod>` and `!cinder off <mod>` turn mods on or off from Discord.
 - CI on every pull request: format check, clippy (warnings as errors), tests and release build.
 - `CONTRIBUTING.md`, pull request template and this changelog.
 - Credits to Vencord, and how cinder was built (with Claude Code), in the README.

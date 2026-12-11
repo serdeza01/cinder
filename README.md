@@ -20,7 +20,11 @@ Mods for **Discord Phoenix**, Discord's new native client written in Rust. Think
 | **Device indicators** | 💻 desktop, 📱 mobile, 🌐 web, 🎮 console right after people's names (messages, DM list, member list). |
 | **Mutual groups** | Profiles list the group DMs you share with that person, as clickable links, at the end of their bio: the first 10, the others behind a spoiler you click to show. `!cinder groups` in a DM (or `!cinder groups @someone`) lists them all in the chat. |
 
-Every mod can be turned on or off from the cinder icon near the clock.
+### Turning mods on or off
+
+- **Settings page**: click **Settings…** in the cinder menu (or type `!cinder settings` in Discord). It opens in your browser, served by cinder on your own computer, with every mod and every option. Changes apply right away.
+- **In Discord**: `!cinder mods` lists the mods, `!cinder off typing` or `!cinder on typing` switches one (`logger`, `attachments`, `silent-typing`, `typing`, `devices`, `groups`).
+- **Cinder menu**: near the clock on Windows, in the menu bar on macOS.
 
 ### Forgetting the history
 
@@ -75,7 +79,7 @@ Discord Phoenix ──--proxy-server──▶ cinder (127.0.0.1:47815) ──▶
 
 ## Configuration
 
-Most options are in the tray menu. Advanced options are in `%APPDATA%\cinder\config.toml` (applied on the next start):
+Every option is on the settings page. They are saved in `%APPDATA%\cinder\config.toml` (`~/Library/Application Support/cinder/config.toml` on macOS); changes made to the file by hand apply on the next start:
 
 ```toml
 [message_logger]
