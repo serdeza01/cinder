@@ -13,7 +13,7 @@ Mods for **Discord Phoenix**, Discord's new native client written in Rust. Think
 | **Silent typing** | Nobody sees "… is typing" when you type, in servers or DMs. |
 | **Typing indicator** | "✍️ typing…" appears in your DM list when someone is typing to you, and ✍️ before the name of a group DM where someone is typing. |
 | **Device indicators** | 💻 desktop, 📱 mobile, 🌐 web, 🎮 console right after people's names (messages, DM list, member list). |
-| **Mutual groups** | Profiles list the group DMs you share with that person, as clickable links, at the end of their bio. |
+| **Mutual groups** | Profiles list the group DMs you share with that person, as clickable links, at the end of their bio: the first 10, the others behind a spoiler you click to show. `!cinder groups` in a DM (or `!cinder groups @someone`) lists them all in the chat. |
 
 Every mod can be turned on or off from the cinder icon near the clock.
 

@@ -15,14 +15,23 @@ use anyhow::Result;
 use serde_json::{json, Value};
 use tracing::info;
 
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+use crate::plugins::mutual_groups;
 use crate::state::App;
 use crate::store::Stored;
 use crate::util::snowflake;
+
+static MENTION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<@!?(\d+)>").unwrap());
 
 const DISCORD_EPOCH_MS: u64 = 1_420_070_400_000;
 const PREFIX: &str = "!cinder";
 /// How long the answer to a command stays on screen.
 const REPLY_TTL: Duration = Duration::from_secs(12);
+/// Longer for lists you may want to click.
+const LIST_TTL: Duration = Duration::from_secs(90);
 
 pub const HELP: &str = "\
 **cinder** is running. What it does:
@@ -32,7 +41,7 @@ pub const HELP: &str = "\
 • Your typing indicator is hidden from others.
 • ✍️ shows who is typing in your DM list.
 • 💻 📱 🌐 🎮 after a name show which devices someone is using.
-• Profiles list the group DMs you share.
+• Profiles list the group DMs you share. `!cinder groups` lists them all here (in a DM), or `!cinder groups @someone`.
 -# Turn mods on or off from the cinder icon near the clock. This message is only visible to you.";
 
 pub fn is_trash_emoji(emoji: &str) -> bool {
@@ -105,11 +114,20 @@ pub fn forget_all(app: &App, channel: Option<u64>) -> Result<usize> {
     Ok(list.len())
 }
 
-/// Runs a `!cinder …` command and returns the answer.
-pub fn run(app: &App, channel_id: u64, content: &str) -> Result<String> {
+/// Runs a `!cinder …` command and returns the answer and how long it stays.
+pub fn run(app: &App, channel_id: u64, content: &str) -> Result<(String, Duration)> {
     let args: Vec<String> = content.split_whitespace().skip(1).map(str::to_lowercase).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    Ok(match args.as_slice() {
+    if args.first() == Some(&"groups") {
+        let mentioned = MENTION.captures(content).and_then(|c| c[1].parse::<u64>().ok());
+        let dm_user = app.session.lock().unwrap().dm_recipients.get(&channel_id).copied();
+        let text = match mentioned.or(dm_user) {
+            Some(user) => mutual_groups::groups_message(app, user),
+            None => "👥 Use `!cinder groups` in a DM, or mention someone: `!cinder groups @someone`.".to_string(),
+        };
+        return Ok((text, LIST_TTL));
+    }
+    let text = match args.as_slice() {
         ["clear"] => {
             let n = forget_all(app, Some(channel_id))?;
             format!("🧹 cinder forgot {n} deleted or edited message(s) in this chat.")
@@ -118,8 +136,9 @@ pub fn run(app: &App, channel_id: u64, content: &str) -> Result<String> {
             let n = forget_all(app, None)?;
             format!("🧹 cinder forgot {n} deleted or edited message(s) everywhere.")
         }
-        _ => HELP.to_string(),
-    })
+        _ => return Ok((HELP.to_string(), LIST_TTL)),
+    };
+    Ok((text, REPLY_TTL))
 }
 
 fn next_snowflake() -> u64 {
@@ -134,7 +153,7 @@ fn now_rfc3339() -> String {
 
 /// Message returned to Phoenix instead of sending: it shows cinder's answer,
 /// then disappears after a few seconds.
-pub fn reply(app: &Arc<App>, channel_id: u64, text: &str, nonce: Value) -> Value {
+pub fn reply(app: &Arc<App>, channel_id: u64, text: &str, nonce: Value, ttl: Duration) -> Value {
     let id = next_snowflake();
     let author = {
         let s = app.session.lock().unwrap();
@@ -163,7 +182,7 @@ pub fn reply(app: &Arc<App>, channel_id: u64, text: &str, nonce: Value) -> Value
     });
     let app = app.clone();
     tokio::spawn(async move {
-        tokio::time::sleep(REPLY_TTL).await;
+        tokio::time::sleep(ttl).await;
         app.inject("MESSAGE_DELETE", json!({ "id": id.to_string(), "channel_id": channel_id.to_string() }));
     });
     msg
@@ -198,8 +217,28 @@ mod tests {
         assert!(forget_message(&app, 2).unwrap());
         assert!(app.store.history(2).unwrap().is_empty());
         assert_eq!(app.store.logged(Some(10), 100).unwrap().len(), 1);
-        assert!(run(&app, 10, "!cinder clear").unwrap().contains("1 deleted"));
+        assert!(run(&app, 10, "!cinder clear").unwrap().0.contains("1 deleted"));
         assert!(app.store.logged(None, 100).unwrap().is_empty());
-        assert!(run(&app, 10, "!cinder").unwrap().contains("cinder"));
+        assert!(run(&app, 10, "!cinder").unwrap().0.contains("cinder"));
+    }
+
+    #[test]
+    fn lists_mutual_groups() {
+        let app = App::for_tests();
+        crate::plugins::mutual_groups::load_private_channels(
+            &app,
+            &[
+                json!({"id": "20", "type": 3, "name": "Squad", "recipients": [{"id": "2", "username": "alice"}]}),
+                json!({"id": "10", "type": 1, "recipients": [{"id": "2", "username": "alice"}]}),
+            ],
+        );
+        // In the DM with alice.
+        let (text, ttl) = run(&app, 10, "!cinder groups").unwrap();
+        assert!(text.contains("1 group DM(s) in common with alice"), "{text}");
+        assert!(text.contains("<#20>"));
+        assert_eq!(ttl, LIST_TTL);
+        // Anywhere, with a mention.
+        assert!(run(&app, 99, "!cinder groups <@2>").unwrap().0.contains("<#20>"));
+        assert!(run(&app, 99, "!cinder groups").unwrap().0.contains("mention someone"));
     }
 }

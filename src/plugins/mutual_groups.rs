@@ -133,6 +133,13 @@ fn upsert_private_channel(s: &mut Session, d: &Value) {
         return;
     }
     s.private_channels.insert(id);
+    if kind == DM {
+        let recipient = snowflake(&d["recipients"][0]["id"]).or_else(|| snowflake(&d["recipient_ids"][0]));
+        if let Some(uid) = recipient {
+            remember_user(s, &d["recipients"][0]);
+            s.dm_recipients.insert(id, uid);
+        }
+    }
     if kind == GROUP_DM {
         let mut recipients: HashSet<u64> =
             d["recipient_ids"].as_array().map(|a| a.iter().filter_map(snowflake).collect()).unwrap_or_default();
@@ -164,6 +171,7 @@ pub fn load_private_channels(app: &App, channels: &[Value]) {
     let mut s = app.session.lock().unwrap();
     s.private_channels.clear();
     s.group_dms.clear();
+    s.dm_recipients.clear();
     for c in channels {
         upsert_private_channel(&mut s, c);
     }
@@ -283,21 +291,43 @@ pub fn groups_with(app: &App, user_id: u64) -> Vec<(u64, String)> {
 }
 
 /// Text added to the bio: one group per line, clickable depending on the format.
+fn group_entry(id: u64, name: &str, format: MutualGroupsFormat) -> String {
+    match format {
+        MutualGroupsFormat::Mentions => format!("<#{id}>"),
+        MutualGroupsFormat::Links => format!("[{name}](https://discord.com/channels/@me/{id})"),
+        MutualGroupsFormat::Text => format!("• {name}"),
+    }
+}
+
+/// Text added to the bio: the first groups one per line, the others hidden in
+/// a spoiler that expands on click.
 fn bio_block(groups: &[(u64, String)], format: MutualGroupsFormat, max_listed: usize) -> String {
     let mut block = format!("👥 **Mutual groups ({})**", groups.len());
     let shown = if max_listed == 0 { groups.len() } else { max_listed.min(groups.len()) };
     for (id, name) in &groups[..shown] {
         block.push('\n');
-        block.push_str(&match format {
-            MutualGroupsFormat::Mentions => format!("<#{id}>"),
-            MutualGroupsFormat::Links => format!("[{name}](https://discord.com/channels/@me/{id})"),
-            MutualGroupsFormat::Text => format!("• {name}"),
-        });
+        block.push_str(&group_entry(*id, name, format));
     }
     if shown < groups.len() {
-        block.push_str(&format!("\n-# … and {} more", groups.len() - shown));
+        let rest: Vec<String> = groups[shown..].iter().map(|(id, name)| group_entry(*id, name, format)).collect();
+        block.push_str(&format!("\n-# {} more, click to show:\n||{}||", groups.len() - shown, rest.join(" • ")));
     }
     block
+}
+
+/// Every mutual group with `user_id`, for the `!cinder groups` command.
+pub fn groups_message(app: &App, user_id: u64) -> String {
+    let groups = groups_with(app, user_id);
+    let name = app.session.lock().unwrap().users.get(&user_id).cloned().unwrap_or_else(|| format!("<@{user_id}>"));
+    if groups.is_empty() {
+        return format!("👥 You have no group DM in common with {name}.");
+    }
+    let mut text = format!("👥 **{} group DM(s) in common with {name}**", groups.len());
+    for (id, _) in &groups {
+        text.push('\n');
+        text.push_str(&format!("<#{id}>"));
+    }
+    text
 }
 
 /// Adds the mutual groups at the end of the profile bio.
@@ -442,7 +472,8 @@ mod tests {
     fn long_lists_are_cut() {
         let groups: Vec<(u64, String)> = (0..45).map(|i| (i, format!("g{i}"))).collect();
         let block = bio_block(&groups, MutualGroupsFormat::Mentions, 10);
-        assert_eq!(block.lines().count(), 12);
-        assert!(block.ends_with("-# … and 35 more"));
+        assert_eq!(block.lines().count(), 13);
+        assert!(block.contains("-# 35 more, click to show:\n||<#10> • <#11>"));
+        assert!(block.ends_with("<#44>||"));
     }
 }

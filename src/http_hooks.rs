@@ -306,8 +306,8 @@ fn run_command(app: &Arc<App>, channel_id: u64, headers: &HeaderMap, body: &Byte
     if !commands::is_command(content) {
         return Ok(None);
     }
-    let text = commands::run(app, channel_id, content)?;
-    let msg = commands::reply(app, channel_id, &text, payload["nonce"].clone());
+    let (text, ttl) = commands::run(app, channel_id, content)?;
+    let msg = commands::reply(app, channel_id, &text, payload["nonce"].clone(), ttl);
     let bytes = serde_json::to_vec(&msg)?;
     Ok(Some(
         Response::builder()
