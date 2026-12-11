@@ -233,14 +233,16 @@ pub fn is_ours(payload: &Value) -> bool {
 }
 
 /// What an interaction shows.
+#[derive(Default)]
 struct View {
     content: String,
     components: Vec<Value>,
+    embeds: Vec<Value>,
 }
 
 impl View {
     fn text(content: impl Into<String>) -> Self {
-        View { content: content.into(), components: Vec::new() }
+        View { content: content.into(), ..Default::default() }
     }
 }
 
@@ -267,7 +269,10 @@ pub fn handle(app: &Arc<App>, payload: Value) {
         let channel_id = snowflake(&payload["channel_id"]).unwrap_or_default();
         match reply {
             Reply::Message(view) => {
-                let msg = message(&app, &payload, &id, channel_id, next_snowflake(), &view);
+                let mut msg = message(&app, &payload, &id, channel_id, next_snowflake(), &view);
+                // The nonce of the command: Phoenix replaces its "is thinking…"
+                // message with this one instead of showing both.
+                msg["nonce"] = nonce.clone();
                 app.inject("MESSAGE_CREATE", msg);
             }
             Reply::Update(view) => match snowflake(&payload["message_id"]) {
@@ -301,7 +306,16 @@ pub fn handle(app: &Arc<App>, payload: Value) {
 fn message(app: &App, payload: &Value, interaction_id: &str, channel_id: u64, id: u64, view: &View) -> Value {
     let me = app.session.lock().unwrap().self_user.clone().unwrap_or_else(|| json!({ "id": "0", "username": "you" }));
     let command_type = payload["data"]["type"].as_u64().unwrap_or(CHAT_INPUT);
-    let name = payload["data"]["name"].as_str().unwrap_or("cinder");
+    // "cinder menu": the command and its subcommand, as Phoenix shows it.
+    let data = &payload["data"];
+    let mut name = data["name"].as_str().unwrap_or("cinder").to_string();
+    let mut option = &data["options"][0];
+    while matches!(option["type"].as_u64(), Some(1 | 2)) {
+        name.push(' ');
+        name.push_str(option["name"].as_str().unwrap_or_default());
+        option = &option["options"][0];
+    }
+    let name = name.as_str();
     let mut msg = json!({
         "id": id.to_string(),
         "channel_id": channel_id.to_string(),
@@ -309,7 +323,7 @@ fn message(app: &App, payload: &Value, interaction_id: &str, channel_id: u64, id
         "content": view.content,
         "author": bot_user(),
         "attachments": [],
-        "embeds": [],
+        "embeds": view.embeds,
         "mentions": [],
         "mention_roles": [],
         "mention_everyone": false,
@@ -390,6 +404,7 @@ fn home(app: &App, note: Option<&str>) -> View {
     }
     View {
         content,
+        embeds: Vec::new(),
         components: vec![
             row(vec![json!({
                 "type": 3,
@@ -438,7 +453,7 @@ fn category_view(app: &App, category: Category, note: Option<&str>) -> View {
         button(SECONDARY, "Back", "◀️", "cinder:home"),
         button(PRIMARY, "All options", "⚙️", "cinder:settings"),
     ]));
-    View { content: content.trim_end().to_string(), components }
+    View { content: content.trim_end().to_string(), components, embeds: Vec::new() }
 }
 
 async fn read_all_text(app: &App) -> String {
@@ -495,6 +510,7 @@ async fn share_spotify(app: &App, channel_id: Option<u64>) -> String {
 fn help_view() -> View {
     View {
         content: format!("{}\n-# Everything is also in the panel: `/cinder menu`.", commands::HELP),
+        embeds: Vec::new(),
         components: vec![row(vec![button(SECONDARY, "Back", "◀️", "cinder:home")])],
     }
 }
@@ -527,10 +543,13 @@ async fn respond(app: &Arc<App>, payload: &Value) -> Reply {
                     "tags" => Reply::Message(View::text(tags_text(app))),
                     "readall" => Reply::Message(View::text(read_all_text(app).await)),
                     "snipe" => Reply::Message(View::text(actions::snipe(app, channel_id.unwrap_or_default()))),
-                    "server" => Reply::Message(View::text(match snowflake(&payload["guild_id"]) {
-                        Some(guild) => actions::server_info(app, guild),
-                        None => "This is not a server.".to_string(),
-                    })),
+                    "server" => Reply::Message(match snowflake(&payload["guild_id"]) {
+                        Some(guild) => match actions::server_info(app, guild).await {
+                            Ok(embed) => View { embeds: vec![embed], ..Default::default() },
+                            Err(e) => View::text(format!("Could not load this server: {e:#}")),
+                        },
+                        None => View::text("This is not a server."),
+                    }),
                     "top" => Reply::Message(View::text(
                         match actions::first_message(app, snowflake(&payload["guild_id"]), channel_id.unwrap_or_default()).await {
                             Ok(text) => text,
@@ -616,7 +635,7 @@ async fn respond(app: &Arc<App>, payload: &Value) -> Reply {
                             }
                             None => Vec::new(),
                         };
-                        Reply::Message(View::text(actions::permissions(app, guild, target, &roles)))
+                        Reply::Message(View::text(actions::permissions(app, guild, target, &roles).await))
                     }
                     SET_NICKNAME => {
                         let user = &data["resolved"]["users"][target.to_string()];

@@ -226,7 +226,7 @@ where
                     match msg? {
                         // Phoenix's presence updates go through the status mods.
                         Message::Text(text) => {
-                            let out = crate::plugins::status::from_phoenix(app, &text).unwrap_or(text);
+                            let out = crate::plugins::from_phoenix(app, &text).unwrap_or(text);
                             upstream_tx.send(Message::Text(out)).await?;
                         }
                         msg @ Message::Binary(_) => upstream_tx.send(msg).await?,

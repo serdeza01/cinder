@@ -16,6 +16,25 @@ const ADMINISTRATOR: u64 = 1 << 3;
 const STAFF: u64 = 1;
 const LOCK: &str = "🔒 ";
 
+/// Identify (op 2): with hidden channels on, Phoenix's server cache versions
+/// are dropped, so that Discord sends every server in full (a partial READY
+/// has no channels to reveal).
+pub fn identify(app: &App, text: &str) -> Option<String> {
+    if !app.cfg().mods.show_hidden_channels || !text.contains("\"op\":2") {
+        return None;
+    }
+    let mut v: Value = serde_json::from_str(text).ok()?;
+    if v["op"] != 2 {
+        return None;
+    }
+    let versions = v["d"]["client_state"]["guild_versions"].as_object_mut()?;
+    if versions.is_empty() {
+        return None;
+    }
+    versions.clear();
+    Some(v.to_string())
+}
+
 pub fn wants_ready_patch(app: &App) -> bool {
     let m = &app.cfg().mods;
     m.show_hidden_channels || m.experiments
@@ -77,7 +96,7 @@ pub fn reveal_channels(app: &App, guild: &mut Value) -> bool {
         let s = app.session.lock().unwrap();
         let Some(me) = s.self_id else { return false };
         let my_roles = s.actions.my_roles_in(guild_id);
-        let base = s.actions.base_permissions(guild_id, &my_roles);
+        let base = crate::plugins::actions::base_permissions(&s.guilds, guild_id, &my_roles);
         let owner = s.guilds.by_id.get(&guild_id).and_then(|g| g.owner_id) == Some(me);
         (me, base, my_roles, owner)
     };
@@ -116,6 +135,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn identify_asks_for_full_servers_only_when_needed() {
+        let app = App::for_tests();
+        let text =
+            json!({ "op": 2, "d": { "token": "x", "client_state": { "guild_versions": { "10": 5 } } } }).to_string();
+        assert!(identify(&app, &text).is_none());
+        app.update_cfg(|c| c.mods.show_hidden_channels = true);
+        let out: Value = serde_json::from_str(&identify(&app, &text).unwrap()).unwrap();
+        assert_eq!(out["d"]["client_state"]["guild_versions"], json!({}));
+        assert_eq!(out["d"]["token"], "x");
+        assert!(identify(&app, r#"{"op":3,"d":{}}"#).is_none());
+    }
+
+    #[test]
     fn sees_through_overwrites() {
         let everyone_view = VIEW_CHANNEL;
         let channel = json!({ "permission_overwrites": [{ "id": "10", "type": 0, "allow": "0", "deny": VIEW_CHANNEL.to_string() }] });
@@ -139,7 +171,15 @@ mod tests {
             { "id": "12", "name": "staff", "permission_overwrites": [{ "id": "10", "type": 0, "allow": "0", "deny": VIEW_CHANNEL.to_string() }] }
         ] });
         // Without roles known, @everyone has no permission: the role list is empty.
-        app.session.lock().unwrap().actions.set_roles_for_tests(10, VIEW_CHANNEL);
+        app.session
+            .lock()
+            .unwrap()
+            .guilds
+            .by_id
+            .entry(10)
+            .or_default()
+            .roles
+            .insert(10, crate::plugins::guilds::Role { name: "@everyone".into(), permissions: VIEW_CHANNEL });
         assert!(reveal_channels(&app, &mut guild));
         assert_eq!(guild["channels"][0]["name"], "general");
         assert_eq!(guild["channels"][1]["name"], "🔒 staff");

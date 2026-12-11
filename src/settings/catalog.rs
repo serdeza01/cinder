@@ -837,7 +837,7 @@ pub static MODS: &[ModInfo] = &[
         id: "hidden-channels",
         name: "Show hidden channels",
         label: "List channels I cannot see, with 🔒",
-        description: "Channels you have no access to are listed with 🔒. Their messages stay out of reach: Discord does not send them.",
+        description: "Channels you have no access to are listed with 🔒, when Discord still sends them (it hides many of them now). Their messages stay out of reach. Discord loads your servers in full when this mod is on, so it starts a little slower.",
         category: Category::Extras,
         aliases: &["showhiddenchannels", "hidden"],
         get: |c| c.mods.show_hidden_channels,
