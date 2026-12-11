@@ -17,7 +17,7 @@ use tracing::{debug, info, warn};
 use crate::cdn_cache::{self, AttachmentKey};
 use crate::plugins::{commands, message_logger, mutual_groups, silent_typing};
 use crate::state::App;
-use crate::util::percent_decode;
+use crate::util::{percent_decode, snowflake};
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 pub type Body = UnsyncBoxBody<Bytes, BoxError>;
@@ -303,10 +303,16 @@ fn run_command(app: &Arc<App>, channel_id: u64, headers: &HeaderMap, body: &Byte
     }
     let Ok(payload) = serde_json::from_slice::<serde_json::Value>(body) else { return Ok(None) };
     let Some(content) = payload["content"].as_str() else { return Ok(None) };
-    if !commands::is_command(content) {
-        return Ok(None);
-    }
-    let (text, ttl) = commands::run(app, channel_id, content)?;
+    let replied_to = snowflake(&payload["message_reference"]["message_id"]);
+    let (text, ttl) = match replied_to {
+        Some(target) => match commands::forget_by_reply(app, target, content)? {
+            Some(answer) => answer,
+            None if commands::is_command(content) => commands::run(app, channel_id, content)?,
+            None => return Ok(None),
+        },
+        None if commands::is_command(content) => commands::run(app, channel_id, content)?,
+        None => return Ok(None),
+    };
     let msg = commands::reply(app, channel_id, &text, payload["nonce"].clone(), ttl);
     let bytes = serde_json::to_vec(&msg)?;
     Ok(Some(

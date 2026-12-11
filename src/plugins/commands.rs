@@ -31,13 +31,15 @@ const DISCORD_EPOCH_MS: u64 = 1_420_070_400_000;
 const PREFIX: &str = "!cinder";
 /// How long the answer to a command stays on screen.
 const REPLY_TTL: Duration = Duration::from_secs(12);
+/// The confirmation of a quick forget only flashes.
+const FORGOTTEN_TTL: Duration = Duration::from_secs(3);
 /// Longer for lists you may want to click.
 const LIST_TTL: Duration = Duration::from_secs(90);
 
 pub const HELP: &str = "\
 **cinder** is running. What it does:
 • Deleted messages stay visible in red, edited ones show their previous versions in grey.
-• React 🗑️ to a deleted or edited message to forget it.
+• Reply 🗑️ to a deleted or edited message (or react 🗑️) to forget it.
 • `!cinder clear` forgets the history of this chat, `!cinder clear all` the history everywhere.
 • Your typing indicator is hidden from others.
 • ✍️ shows who is typing in your DM list.
@@ -78,6 +80,22 @@ fn refresh_view(app: &App, stored: &Stored) {
 }
 
 /// Forgets a message if it has a history (deleted or edited).
+/// Replying 🗑️ (or `!cinder forget`) to a deleted or edited message forgets
+/// it: the fastest way, since replying is one click on a message. Returns the
+/// answer to show, or `None` if the reply must be sent to Discord as usual (a
+/// 🗑️ reply to a message without history is a normal message).
+pub fn forget_by_reply(app: &App, target: u64, content: &str) -> Result<Option<(String, Duration)>> {
+    let c = content.trim();
+    let explicit = c.eq_ignore_ascii_case("!cinder forget");
+    if !explicit && !is_trash_emoji(c) && c != ":wastebasket:" {
+        return Ok(None);
+    }
+    if forget_message(app, target)? {
+        return Ok(Some(("🧹 Forgotten.".to_string(), FORGOTTEN_TTL)));
+    }
+    Ok(explicit.then(|| ("Nothing to forget: this message was never deleted or edited.".to_string(), REPLY_TTL)))
+}
+
 pub fn forget_message(app: &App, id: u64) -> Result<bool> {
     let Some(stored) = app.store.get(id)? else { return Ok(false) };
     if !stored.deleted && app.store.history(id)?.is_empty() {
@@ -219,6 +237,27 @@ pub fn reply(app: &Arc<App>, channel_id: u64, text: &str, nonce: Value, ttl: Dur
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reply_with_trash_forgets_the_message() {
+        let app = App::for_tests();
+        let msg = |id: &str, content: &str| json!({ "id": id, "channel_id": "10", "content": content, "author": { "id": "5" } });
+        app.store.observe(&msg("1", "first")).unwrap();
+        app.store.observe(&msg("1", "edited")).unwrap();
+        app.store.observe(&msg("2", "never edited")).unwrap();
+
+        // A 🗑️ reply to a message without history is a normal message.
+        assert!(forget_by_reply(&app, 2, "🗑️").unwrap().is_none());
+        // Other replies are not touched.
+        assert!(forget_by_reply(&app, 1, "lol").unwrap().is_none());
+        // `!cinder forget` explains when there is nothing to forget.
+        assert!(forget_by_reply(&app, 2, "!cinder forget").unwrap().is_some());
+
+        let (text, ttl) = forget_by_reply(&app, 1, " 🗑️ ").unwrap().unwrap();
+        assert!(text.contains("Forgotten"));
+        assert_eq!(ttl, FORGOTTEN_TTL);
+        assert!(app.store.get(1).unwrap().is_none());
+    }
 
     #[test]
     fn switches_mods_on_and_off() {

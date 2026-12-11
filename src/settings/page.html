@@ -224,7 +224,7 @@ function render() {
   $("autostart").checked = s.autostart;
   $("autostart-title").textContent = s.os === "windows" ? "Start cinder with Windows" : "Start cinder when I log in";
   $("stats").textContent = `${s.stats.deleted} deleted and ${s.stats.edited} edited message(s) kept. ` +
-    "To forget one message, react 🗑️ to it in Discord.";
+    "To forget one message, reply 🗑️ to it (or react 🗑️) in Discord.";
   const mods = $("mods"); mods.replaceChildren();
   for (const m of s.mods) {
     const info = OPTIONS[m.id] || { desc: "", opts: [] };
