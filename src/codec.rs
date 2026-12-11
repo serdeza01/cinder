@@ -72,8 +72,9 @@ impl Deflater {
     pub fn new(c: Compression) -> Result<Self> {
         Ok(match c {
             Compression::None => Self::None,
-            Compression::Zlib => Self::Zlib(Compress::new(Level::default(), true)),
-            Compression::Zstd => Self::Zstd { e: Encoder::new(3)?, chunk: vec![0; CHUNK] },
+            // Phoenix runs on the same computer: speed matters, not size.
+            Compression::Zlib => Self::Zlib(Compress::new(Level::fast(), true)),
+            Compression::Zstd => Self::Zstd { e: Encoder::new(1)?, chunk: vec![0; CHUNK] },
         })
     }
 
