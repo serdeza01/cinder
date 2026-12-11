@@ -11,7 +11,7 @@ Mods for **Discord Phoenix**, Discord's new native client written in Rust. Think
 
 ## Features
 
-48 mods, in six groups. Turn each one on or off with the buttons in Discord (`/cinder menu`), the cinder menu near the clock, or the settings page.
+49 mods, in six groups. Turn each one on or off with the buttons in Discord (`/cinder menu`), the cinder menu near the clock, or the settings page.
 
 **💬 Messages**
 - **Message logger**: deleted messages stay visible in red, edited ones show their previous versions in grey; ghost pings are flagged 👻.
