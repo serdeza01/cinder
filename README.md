@@ -28,7 +28,8 @@ Mods for **Discord Phoenix**, Discord's new native client written in Rust. Think
 
 ### Forgetting the history
 
-- React 🗑️ to a deleted or edited message: cinder forgets it (the reaction is never sent to Discord).
+- **Reply 🗑️** to a deleted or edited message (hover it, click *Reply*, send 🗑️): cinder forgets it at once. The reply is never sent to Discord. `!cinder forget` as a reply does the same.
+- Or **react 🗑️** to it: the reaction is never sent either. After the first time, 🗑️ is in Discord's quick reactions, one click away.
 - Type `!cinder clear` in a chat to forget its history, or `!cinder clear all` for every chat. `!cinder` alone shows a short help. These commands are never sent to Discord.
 - Or use **Forget all deleted & edited messages** in the tray menu.
 

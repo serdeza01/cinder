@@ -22,7 +22,7 @@ cinder adds mods to Discord Phoenix.
 
 • Deleted messages stay visible in red, their images are tinted red.
 • Edited messages show their previous versions in grey above them.
-• React 🗑️ to a deleted or edited message to forget it.
+• Reply 🗑️ to a deleted or edited message (or react 🗑️) to forget it.
 • Type !cinder clear in a chat to forget its history (!cinder clear all for every chat). These commands are never sent.
 • Your typing indicator is hidden from others.
 • ✍️ shows who is typing to you in your DM list.
