@@ -9,13 +9,13 @@ use anyhow::Result;
 use tokio::runtime::Handle;
 use tracing::{info, warn};
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-use tray_icon::{Icon, TrayIconBuilder};
+use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
 use crate::config::{Config, Paths};
 use crate::plugins::commands;
 use crate::settings::{self, web, Mod};
 use crate::state::App;
-use crate::{install, launcher, proxy, ui};
+use crate::{install, launcher, proxy, ui, update};
 
 const HOW_IT_WORKS: &str = "\
 cinder adds mods to Discord Phoenix.
@@ -28,6 +28,7 @@ cinder adds mods to Discord Phoenix.
 • ✍️ shows who is typing to you in your DM list.
 • 💻 📱 🌐 🎮 after a name show which devices someone is using.
 • Profiles list the group DMs you share with that person (click a group to open it).
+• cinder tells you when a new version is out, and on Windows installs it by itself.
 
 Open Discord as usual: cinder starts it for you. Turn each mod on or off from this menu, from Settings… (every option), or in Discord with !cinder mods.";
 
@@ -53,6 +54,8 @@ fn ember_icon() -> Result<Icon> {
 }
 
 struct Items {
+    /// Check for updates, or install the new version.
+    update: MenuItem,
     /// One check item per mod.
     mods: Vec<(Mod, CheckMenuItem)>,
     settings: MenuItem,
@@ -74,7 +77,9 @@ fn menu_text(text: &str) -> String {
 fn build_menu(app: &App) -> Result<(Menu, Items)> {
     let cfg = app.cfg();
     let startup = if cfg!(windows) { "Start with Windows" } else { "Start at login" };
+    let (update_text, update_enabled) = update::menu_label(&app.updates.status());
     let items = Items {
+        update: MenuItem::new(update_text, update_enabled, None),
         mods: Mod::ALL
             .iter()
             .map(|m| (*m, CheckMenuItem::new(menu_text(m.label()), true, m.is_on(&cfg), None)))
@@ -96,6 +101,7 @@ fn build_menu(app: &App) -> Result<(Menu, Items)> {
         None,
     );
     menu.append(&title)?;
+    menu.append(&items.update)?;
     menu.append(&PredefinedMenuItem::separator())?;
     for (_, item) in &items.mods {
         menu.append(item)?;
@@ -126,23 +132,89 @@ fn sync(app: &App, items: &Items) {
     items.autostart.set_checked(install::autostart_enabled(cfg.launcher.channel));
 }
 
-/// Calls `sync` when the settings changed since the last call.
+fn tooltip(app: &App) -> String {
+    let mut text = format!("cinder — mods for {} (Phoenix)", app.cfg().launcher.channel.label());
+    let status = app.updates.status();
+    if let (true, Some(latest)) = (status.available, &status.latest) {
+        text.push_str(&format!("\nUpdate available: cinder {latest}"));
+    }
+    text
+}
+
+/// The update item and the tooltip follow the update status.
+fn sync_update(app: &App, items: &Items, tray: Option<&TrayIcon>) {
+    let (text, enabled) = update::menu_label(&app.updates.status());
+    items.update.set_text(text);
+    items.update.set_enabled(enabled);
+    if let Some(tray) = tray {
+        let _ = tray.set_tooltip(Some(tooltip(app)));
+    }
+}
+
+/// Every second: follows changes made elsewhere (settings, updates) and
+/// shows the notifications waiting.
 struct Follower {
     seen: u64,
+    seen_update: u64,
 }
 
 impl Follower {
     fn new(app: &App) -> Self {
-        Self { seen: app.cfg_version.load(Ordering::Relaxed) }
+        Self { seen: app.cfg_version.load(Ordering::Relaxed), seen_update: app.updates.changes.load(Ordering::Relaxed) }
     }
 
-    fn follow(&mut self, app: &App, items: &Items) {
+    fn follow(&mut self, app: &App, items: &Items, tray: Option<&TrayIcon>) {
         let now = app.cfg_version.load(Ordering::Relaxed);
         if now != self.seen {
             self.seen = now;
             sync(app, items);
         }
+        let now = app.updates.changes.load(Ordering::Relaxed);
+        if now != self.seen_update {
+            self.seen_update = now;
+            sync_update(app, items, tray);
+        }
+        for (title, text) in app.take_notices() {
+            show_notification(tray, &title, &text);
+        }
     }
+}
+
+/// A notification from the tray icon (a toast on Windows 10 and 11).
+#[cfg(windows)]
+fn show_notification(tray: Option<&TrayIcon>, title: &str, text: &str) {
+    use windows_sys::Win32::UI::Shell::{
+        Shell_NotifyIconW, NIF_INFO, NIIF_INFO, NIIF_RESPECT_QUIET_TIME, NIM_MODIFY, NOTIFYICONDATAW,
+    };
+
+    fn copy(dst: &mut [u16], text: &str) {
+        let wide: Vec<u16> = text.encode_utf16().take(dst.len() - 1).collect();
+        dst[..wide.len()].copy_from_slice(&wide);
+        dst[wide.len()] = 0;
+    }
+
+    let Some(tray) = tray else { return };
+    let mut nid: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
+    nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+    nid.hWnd = tray.window_handle();
+    nid.uFlags = NIF_INFO;
+    nid.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
+    copy(&mut nid.szInfoTitle, title);
+    copy(&mut nid.szInfo, text);
+    // tray-icon does not say which id it gave the icon, but the icon has its
+    // own window: the id that this window accepts is the right one.
+    for id in 0..16 {
+        nid.uID = id;
+        if unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid) } != 0 {
+            return;
+        }
+    }
+    warn!("cannot show the notification \"{title}\"");
+}
+
+#[cfg(target_os = "macos")]
+fn show_notification(_tray: Option<&TrayIcon>, title: &str, text: &str) {
+    ui::notify(title, text);
 }
 
 enum Next {
@@ -156,6 +228,8 @@ fn handle(app: &Arc<App>, rt: &Handle, items: &Items, event: &MenuEvent) -> Next
         let on = item.is_checked();
         settings::set_mod(app, *m, on);
         info!("{} {}", m.id(), if on { "on" } else { "off" });
+    } else if id == items.update.id() {
+        update::start_from_menu(app, rt);
     } else if id == items.settings.id() {
         web::open_page(app);
     } else if id == items.clear.id() {
@@ -229,12 +303,8 @@ fn handle(app: &Arc<App>, rt: &Handle, items: &Items, event: &MenuEvent) -> Next
     Next::Continue
 }
 
-fn tray_icon(app: &App, menu: Menu) -> Result<tray_icon::TrayIcon> {
-    Ok(TrayIconBuilder::new()
-        .with_menu(Box::new(menu))
-        .with_tooltip(format!("cinder — mods for {} (Phoenix)", app.cfg().launcher.channel.label()))
-        .with_icon(ember_icon()?)
-        .build()?)
+fn tray_icon(app: &App, menu: Menu) -> Result<TrayIcon> {
+    Ok(TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip(tooltip(app)).with_icon(ember_icon()?).build()?)
 }
 
 /// Shows the tray icon and runs the Windows message loop until "Quit".
@@ -243,7 +313,7 @@ pub fn run(app: Arc<App>, rt: Handle) -> Result<()> {
     use windows_sys::Win32::UI::WindowsAndMessaging::{DispatchMessageW, GetMessageW, SetTimer, TranslateMessage, MSG};
 
     let (menu, items) = build_menu(&app)?;
-    let _tray = tray_icon(&app, menu)?;
+    let tray = tray_icon(&app, menu)?;
     let mut follower = Follower::new(&app);
     // Wakes the loop every second to follow changes made elsewhere.
     unsafe { SetTimer(std::ptr::null_mut(), 0, 1000, None) };
@@ -264,7 +334,11 @@ pub fn run(app: Arc<App>, rt: Handle) -> Result<()> {
                 return Ok(());
             }
         }
-        follower.follow(&app, &items);
+        follower.follow(&app, &items, Some(&tray));
+        if app.quit.load(Ordering::Relaxed) {
+            info!("cinder is quitting");
+            return Ok(());
+        }
     }
     Ok(())
 }
@@ -288,7 +362,12 @@ pub fn run(app: Arc<App>, rt: Handle) -> Result<()> {
     event_loop.run(move |event, _, control_flow| {
         // Wakes up every second to follow changes made elsewhere.
         *control_flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_secs(1));
-        follower.follow(&app, &items);
+        follower.follow(&app, &items, tray.as_ref());
+        if app.quit.load(Ordering::Relaxed) {
+            info!("cinder is quitting");
+            tray.take();
+            std::process::exit(0);
+        }
         match event {
             // On macOS the icon must be created once the event loop runs.
             Event::NewEvents(StartCause::Init) => {

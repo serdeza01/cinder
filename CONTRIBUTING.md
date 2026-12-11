@@ -46,6 +46,12 @@ Versions follow [Semantic Versioning](https://semver.org/).
 2. Once merged, a maintainer tags the merge commit `vx.y.z` and pushes the tag.
 3. The `Release` workflow builds the Windows and macOS binaries and publishes them on the [Releases](../../releases) page, with notes generated from the merged pull requests.
 
+Installed copies update themselves from the latest release (`src/update.rs`), so:
+
+- keep the asset names `cinder.exe` and `SHA256SUMS.txt`;
+- publish a build you are not sure of as a *pre-release*, which cinder ignores;
+- keep the hidden `resume` command and `--wait-port` flag working: an older cinder starts the new one with them.
+
 ## Development
 
 Requirements: [Rust](https://rustup.rs) (stable). On Windows, also the Visual Studio C++ Build Tools. On macOS, the Xcode command line tools.
@@ -79,7 +85,9 @@ Run a development build with detailed logs (written to `%APPDATA%\cinder\cinder.
 | `src/store.rs`, `src/cdn_cache.rs` | Local storage: message history and attachment cache |
 | `src/launcher.rs` | Finds and starts Discord Phoenix through cinder, watchdog |
 | `src/install/` | Install and uninstall, per platform (`windows.rs`, `macos.rs`) |
-| `src/tray.rs`, `src/ui.rs` | Tray / menu bar icon, dialogs |
+| `src/tray.rs`, `src/ui.rs` | Tray / menu bar icon, dialogs, notifications |
+| `src/settings/` | Settings page (served on the proxy port) and the commands other cinder processes send |
+| `src/update.rs` | Update check, verified download and self-install |
 
 ## License of contributions
 

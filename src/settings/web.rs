@@ -9,7 +9,6 @@
 
 use std::convert::Infallible;
 use std::sync::Arc;
-use std::time::Duration;
 
 use anyhow::Result;
 use http_body_util::{BodyExt, Limited};
@@ -29,7 +28,7 @@ use crate::http_hooks::{full, Body};
 use crate::plugins::commands;
 use crate::settings::{self, Mod};
 use crate::state::App;
-use crate::{install, launcher};
+use crate::{install, launcher, update};
 
 pub const PREFIX: &str = "/__cinder/";
 pub const TOKEN_HEADER: &str = "x-cinder-token";
@@ -43,14 +42,7 @@ pub fn page_url(app: &App) -> String {
 
 /// Opens the settings page in the default browser.
 pub fn open_page(app: &App) {
-    let url = page_url(app);
-    #[cfg(windows)]
-    let result = crate::util::hidden_command("rundll32").args(["url.dll,FileProtocolHandler", &url]).spawn();
-    #[cfg(not(windows))]
-    let result = std::process::Command::new("open").arg(&url).spawn();
-    if let Err(e) = result {
-        warn!("cannot open the settings page: {e}");
-    }
+    crate::util::open_url(&page_url(app));
 }
 
 /// Serves one connection (the request head may already have been read: `stream` replays it).
@@ -132,6 +124,20 @@ async fn route(req: Request<Incoming>, app: &Arc<App>) -> Result<Response<Body>>
             });
             json_response(&json!({ "ok": true }))
         }
+        (Method::POST, "api/update/check") => {
+            // The result (or the error) is in the update status.
+            let _ = update::refresh(app, false).await;
+            json_response(&state(app)?)
+        }
+        (Method::POST, "api/update/install") => {
+            let app2 = app.clone();
+            tokio::spawn(async move {
+                if let Err(e) = update::install_now(&app2).await {
+                    warn!("installing the update: {e:#}");
+                }
+            });
+            json_response(&state(app)?)
+        }
         (Method::GET, "launch" | "exit" | "quit") => {
             control(app, &path);
             Ok(text(StatusCode::OK, "ok"))
@@ -152,6 +158,7 @@ fn state(app: &App) -> Result<Value> {
         "os": std::env::consts::OS,
         "autostart": install::autostart_enabled(cfg.launcher.channel),
         "stats": { "deleted": deleted, "edited": edited },
+        "update": app.updates.status(),
         "mods": mods,
         "settings": *cfg,
     }))
@@ -170,10 +177,7 @@ fn control(app: &Arc<App>, command: &str) {
         }
         "exit" => {
             info!("asked to exit by another cinder process (update)");
-            tokio::spawn(async {
-                tokio::time::sleep(Duration::from_millis(200)).await;
-                std::process::exit(0);
-            });
+            app.request_quit();
         }
         "quit" => {
             // Uninstall from another channel's instance: give Discord back

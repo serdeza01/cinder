@@ -23,6 +23,7 @@ use crate::plugins::mutual_groups;
 use crate::settings::{self, Mod};
 use crate::state::App;
 use crate::store::Stored;
+use crate::update;
 use crate::util::snowflake;
 
 static MENTION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<@!?(\d+)>").unwrap());
@@ -48,6 +49,7 @@ pub const HELP: &str = "\
 • Profiles list the group DMs you share. `!cinder groups` lists them all here (in a DM), or `!cinder groups @someone`.
 • Trackers (utm_*, fbclid, si…) are removed from the links you send.
 • `!cinder mods` lists the mods, `!cinder off typing` / `!cinder on typing` switches one, `!cinder settings` opens every option.
+• `!cinder version` shows cinder's version, `!cinder update` installs a new one (cinder also tells you when one is out).
 -# Also from the cinder icon near the clock. This message is only visible to you.";
 
 pub fn is_trash_emoji(emoji: &str) -> bool {
@@ -137,7 +139,7 @@ pub fn forget_all(app: &App, channel: Option<u64>) -> Result<usize> {
 }
 
 /// Runs a `!cinder …` command and returns the answer and how long it stays.
-pub fn run(app: &App, channel_id: u64, content: &str) -> Result<(String, Duration)> {
+pub fn run(app: &Arc<App>, channel_id: u64, content: &str) -> Result<(String, Duration)> {
     let args: Vec<String> = content.split_whitespace().skip(1).map(str::to_lowercase).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     if args.first() == Some(&"groups") {
@@ -168,6 +170,8 @@ pub fn run(app: &App, channel_id: u64, content: &str) -> Result<(String, Duratio
             }
             None => return Ok((format!("❓ Unknown mod `{name}`.\n{}", mods_message(app)), LIST_TTL)),
         },
+        ["version"] => update::describe(&app.updates.status()),
+        ["update"] => update_command(app),
         ["settings"] => {
             settings::web::open_page(app);
             "⚙️ cinder's settings are open in your browser.".to_string()
@@ -175,6 +179,24 @@ pub fn run(app: &App, channel_id: u64, content: &str) -> Result<(String, Duratio
         _ => return Ok((HELP.to_string(), LIST_TTL)),
     };
     Ok((text, REPLY_TTL))
+}
+
+/// `!cinder update`: installs the new version if there is one, else checks.
+fn update_command(app: &Arc<App>) -> String {
+    let status = app.updates.status();
+    let latest = status.latest.clone().unwrap_or_default();
+    let Ok(rt) = tokio::runtime::Handle::try_current() else {
+        return "cinder cannot update right now.".to_string();
+    };
+    if status.available && !status.can_install {
+        return format!("⬆️ cinder **{latest}** is out: download it from {}", status.page);
+    }
+    update::start_from_menu(app, &rt);
+    if status.available {
+        format!("⬆️ Installing cinder **{latest}**… Discord reconnects by itself in a few seconds.")
+    } else {
+        "🔎 Looking for a new version of cinder… A notification tells you what it found.".to_string()
+    }
 }
 
 /// Every mod, on or off, and how to switch them.

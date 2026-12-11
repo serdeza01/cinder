@@ -307,6 +307,13 @@ pub fn phoenix_channels() -> Vec<ReleaseChannel> {
         .collect()
 }
 
+/// Is this Discord Phoenix running (with or without cinder)? `true` when the
+/// processes cannot be listed, so that nothing is done while unsure.
+pub fn is_running(cfg: &LauncherConfig) -> bool {
+    let Ok(install) = locate(cfg) else { return false };
+    Processes::new().map(|mut procs| !procs.phoenix(&install).is_empty()).unwrap_or(true)
+}
+
 pub fn proxy_flag(port: u16) -> String {
     format!("--proxy-server=http://127.0.0.1:{port}")
 }

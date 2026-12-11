@@ -22,6 +22,7 @@ mod state;
 mod store;
 mod tray;
 mod ui;
+mod update;
 mod util;
 
 use std::path::PathBuf;
@@ -51,6 +52,9 @@ struct Cli {
     /// Which Discord to work with (each one has its own cinder instance)
     #[arg(long, global = true, value_enum, default_value_t = ReleaseChannel::Stable)]
     channel: ReleaseChannel,
+    /// Wait until the proxy port is free (a cinder that is updating hands over)
+    #[arg(long, global = true, hide = true)]
+    wait_port: bool,
 }
 
 #[derive(Subcommand, Clone, Copy, PartialEq, Eq)]
@@ -71,6 +75,10 @@ enum Cmd {
     UninstallCa,
     /// Print where cinder keeps its files
     Paths,
+    /// Restart in the background after an update, without touching Discord.
+    /// Newer versions must keep this command: older ones start them with it.
+    #[command(hide = true)]
+    Resume,
 }
 
 /// Lets `println!` and the logs reach the terminal when cinder is started from
@@ -108,7 +116,7 @@ fn init_tracing(verbose: bool, log_file: Option<PathBuf>) {
 fn main() {
     attach_parent_console();
     let cli = Cli::parse();
-    let runs_app = matches!(cli.command, None | Some(Cmd::Launch | Cmd::Background | Cmd::Run));
+    let runs_app = matches!(cli.command, None | Some(Cmd::Launch | Cmd::Background | Cmd::Run | Cmd::Resume));
     let log_file = if runs_app { Paths::resolve(cli.channel).ok().map(|p| p.root.join("cinder.log")) } else { None };
     init_tracing(cli.verbose, log_file);
     // ring: no CMake/NASM needed to build (aws-lc-rs would need them).
@@ -127,9 +135,10 @@ fn real_main(cli: Cli) -> Result<()> {
     let paths = Paths::resolve(cli.channel)?;
     let cfg = Config::load_or_create(&paths.config, cli.channel)?;
     match cli.command {
-        None => interactive(paths, cfg, cli.verbose),
-        Some(Cmd::Launch | Cmd::Run) => run_app(paths, cfg, cli.verbose, Start::OpenDiscord),
-        Some(Cmd::Background) => run_app(paths, cfg, cli.verbose, Start::Background),
+        None => interactive(paths, cfg, cli.verbose, cli.wait_port),
+        Some(Cmd::Launch | Cmd::Run) => run_app(paths, cfg, cli.verbose, Start::OpenDiscord, cli.wait_port),
+        Some(Cmd::Background) => run_app(paths, cfg, cli.verbose, Start::Background, cli.wait_port),
+        Some(Cmd::Resume) => run_app(paths, cfg, cli.verbose, Start::Resume, true),
         Some(Cmd::Install) => {
             let ca = Ca::load_or_create(&paths)?;
             let exe = install::install(&paths, &cfg, &ca)?;
@@ -180,7 +189,7 @@ fn start_installed(exe: &std::path::Path, channels: &[ReleaseChannel], primary: 
 
 /// Double-click on cinder.exe: install on first run, update when a newer
 /// copy is started, then open Discord through cinder.
-fn interactive(paths: Paths, cfg: Config, verbose: bool) -> Result<()> {
+fn interactive(paths: Paths, cfg: Config, verbose: bool, wait_port: bool) -> Result<()> {
     let installed = install::installed_exe()?;
     let current = std::env::current_exe()?;
     let is_installed_copy = current.canonicalize().ok() == installed.canonicalize().ok();
@@ -229,6 +238,7 @@ fn interactive(paths: Paths, cfg: Config, verbose: bool) -> Result<()> {
         }
         std::thread::sleep(Duration::from_millis(1500));
         std::fs::copy(&current, &installed).with_context(|| format!("updating {}", installed.display()))?;
+        install::record_version(&installed_channels, env!("CARGO_PKG_VERSION"));
         info!("installed copy updated");
         start_installed(&installed, &installed_channels, installed_channels[0])?;
         return Ok(());
@@ -243,7 +253,7 @@ fn interactive(paths: Paths, cfg: Config, verbose: bool) -> Result<()> {
         }
     }
 
-    run_app(paths, cfg, verbose, Start::OpenDiscord)
+    run_app(paths, cfg, verbose, Start::OpenDiscord, wait_port)
 }
 fn read_control_token(paths: &Paths) -> Option<String> {
     std::fs::read_to_string(paths.root.join("control.token")).ok().map(|t| t.trim().to_string())
@@ -253,14 +263,31 @@ fn read_control_token(paths: &Paths) -> Option<String> {
 enum Start {
     OpenDiscord,
     Background,
+    /// After an update: Discord is left as it is.
+    Resume,
 }
 
 /// Starts the proxy, the watchdog and the tray icon. If cinder is already
-/// running, asks it to open Discord instead and exits.
-fn run_app(paths: Paths, cfg: Config, verbose: bool, start: Start) -> Result<()> {
+/// running, asks it to open Discord instead and exits. With `wait_port`, waits
+/// for the cinder being replaced by an update to free the port first.
+fn run_app(paths: Paths, cfg: Config, verbose: bool, start: Start, wait_port: bool) -> Result<()> {
+    // A version downloaded earlier is installed now, before Discord uses cinder.
+    if !wait_port && update::install_at_start(&cfg) {
+        return Ok(());
+    }
     let rt = tokio::runtime::Runtime::new()?;
     let port = cfg.proxy.port;
-    let listener = match rt.block_on(TcpListener::bind(("127.0.0.1", port))) {
+    let waiting_since = std::time::Instant::now();
+    let bind = || rt.block_on(TcpListener::bind(("127.0.0.1", port)));
+    let mut bound = bind();
+    while wait_port
+        && waiting_since.elapsed() < Duration::from_secs(30)
+        && matches!(&bound, Err(e) if e.kind() == std::io::ErrorKind::AddrInUse)
+    {
+        std::thread::sleep(Duration::from_millis(250));
+        bound = bind();
+    }
+    let listener = match bound {
         Ok(l) => l,
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
             if start == Start::OpenDiscord {
@@ -271,7 +298,7 @@ fn run_app(paths: Paths, cfg: Config, verbose: bool, start: Start) -> Result<()>
                     }
                 }
             }
-            if start == Start::Background {
+            if matches!(start, Start::Background | Start::Resume) {
                 return Ok(());
             }
             anyhow::bail!("port {port} is already in use by another program");
@@ -293,13 +320,16 @@ fn run_app(paths: Paths, cfg: Config, verbose: bool, start: Start) -> Result<()>
         warn!("cleaning the attachment cache: {e}");
     }
 
-    let app = App::new(cfg, paths.clone(), verbose, ca, store, attachments)?;
+    // After an update, the settings page that is open keeps working.
+    let token = if wait_port { read_control_token(&paths) } else { None };
+    let app = App::new(cfg, paths.clone(), verbose, ca, store, attachments, token)?;
     std::fs::write(paths.root.join("control.token"), &app.control_token)?;
     info!("cinder {} listening on 127.0.0.1:{port}", env!("CARGO_PKG_VERSION"));
     print_features(&app);
 
     rt.spawn(proxy::serve(listener, app.clone()));
     rt.spawn(periodic_cleanup(app.clone()));
+    rt.spawn(update::run(app.clone()));
 
     {
         let cfg = app.cfg();
@@ -317,6 +347,7 @@ fn run_app(paths: Paths, cfg: Config, verbose: bool, start: Start) -> Result<()>
                 }
             });
         }
+        Start::Resume => {}
         Start::Background => {
             // Discord used to start with Windows: cinder starts it instead.
             let discord_autostart = install::load_state(&paths).and_then(|s| s.discord_autostart).is_some();

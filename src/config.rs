@@ -86,6 +86,7 @@ pub struct Config {
     pub platform_indicators: PlatformIndicatorsConfig,
     pub mutual_groups: MutualGroupsConfig,
     pub clean_links: CleanLinksConfig,
+    pub updates: UpdatesConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -380,6 +381,23 @@ pub struct CleanLinksConfig {
 impl Default for CleanLinksConfig {
     fn default() -> Self {
         Self { enabled: true }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdatesConfig {
+    /// Look for new versions of cinder on GitHub (a few seconds after it
+    /// starts, then every 6 hours).
+    pub check: bool,
+    /// Windows: download new versions in the background and install them
+    /// when Discord is closed or when cinder starts.
+    pub auto_install: bool,
+}
+
+impl Default for UpdatesConfig {
+    fn default() -> Self {
+        Self { check: true, auto_install: true }
     }
 }
 
