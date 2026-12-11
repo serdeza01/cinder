@@ -36,6 +36,16 @@ cinder works with every Discord that runs Phoenix: **Discord**, **Discord PTB** 
 > **Windows SmartScreen** may warn you because cinder is not signed: click *More info* → *Run anyway*.
 > **Smart App Control**, when enabled, blocks unsigned apps entirely: cinder cannot run while it is on.
 
+### macOS (experimental)
+
+Discord opened Phoenix to Nitro subscribers on macOS too. cinder builds and passes its tests on macOS, but it has **not been tried with Phoenix on a Mac yet**: feedback is very welcome.
+
+1. Download `cinder-macos.tar.gz` from the [Releases](../../releases) page and extract it.
+2. The binary is not notarized: run `xattr -d com.apple.quarantine cinder` in Terminal, then `./cinder`.
+3. Click **Yes**; macOS asks for your password to trust the *Cinder Local CA (Discord domains only)* certificate.
+
+cinder looks for Phoenix in `~/Library/Application Support/discord/phoenix-<version>/`, then in `/Applications`. If it does not find it, set `discord_dir` to the Phoenix `.app` in `~/Library/Application Support/cinder/config.toml`. The Dock icon of Discord cannot be redirected: when Discord is opened without cinder, cinder restarts it through itself. cinder starts at login with a LaunchAgent and lives in the menu bar.
+
 ## Uninstall
 
 Right-click the cinder icon → **Uninstall cinder…**. Your Discord shortcuts and startup settings are restored, the certificate is removed and Discord restarts without cinder. You can also choose to delete the messages and images cinder kept.
