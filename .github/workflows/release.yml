@@ -14,13 +14,13 @@ jobs:
     outputs:
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked
       - run: cargo build --release --locked
       - id: upload
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: windows
           path: target/release/cinder.exe
@@ -35,7 +35,7 @@ jobs:
     if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
     runs-on: ubuntu-latest
     steps:
-      - uses: signpath/github-action-submit-signing-request@v1
+      - uses: signpath/github-action-submit-signing-request@v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
@@ -44,7 +44,7 @@ jobs:
           github-artifact-id: ${{ needs.windows.outputs.artifact-id }}
           wait-for-completion: true
           output-artifact-directory: signed
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows-signed
           path: signed/cinder.exe
@@ -53,7 +53,7 @@ jobs:
     name: macOS build (universal)
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
@@ -66,7 +66,7 @@ jobs:
           mkdir -p dist
           lipo -create -output dist/cinder target/aarch64-apple-darwin/release/cinder target/x86_64-apple-darwin/release/cinder
           tar -czf cinder-macos.tar.gz -C dist cinder
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: macos
           path: cinder-macos.tar.gz
@@ -78,7 +78,7 @@ jobs:
     if: ${{ !cancelled() && needs.windows.result == 'success' && needs.macos.result == 'success' && needs.sign-windows.result != 'failure' }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
       - name: Pick the signed build when there is one
         run: |
           mkdir -p dist
@@ -91,7 +91,7 @@ jobs:
           fi
           cp macos/cinder-macos.tar.gz dist/
           (cd dist && sha256sum cinder.exe cinder-macos.tar.gz > SHA256SUMS.txt)
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           files: |
             dist/cinder.exe
