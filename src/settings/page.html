@@ -173,7 +173,13 @@
         <button id="restart">Restart Discord with cinder</button>
       </div>
       <div class="row"><input type="search" id="hist-q" placeholder="Search the deleted and edited messages kept by cinder…" autocomplete="off"></div>
+      <div class="actions" style="padding-top: 0;">
+        <select id="hist-kind" aria-label="Which messages"><option value="all">Deleted and edited</option><option value="deleted">Deleted only</option><option value="edited">Edited only</option></select>
+        <select id="hist-format" aria-label="Export format"><option value="html">Readable page (HTML)</option><option value="csv">Spreadsheet (CSV)</option><option value="json">Data (JSON)</option></select>
+        <button id="hist-export">Export these messages…</button>
+      </div>
       <div id="hist"></div>
+      <div class="actions"><button id="hist-more" hidden>Load more</button></div>
     </div>
 
     <h2>Backup</h2>
@@ -448,29 +454,55 @@ $("open-folder").addEventListener("click", async () => {
 $("restart").addEventListener("click", async () => {
   try { await api("POST", "restart-discord"); toast("Restarting Discord…"); } catch (e) { toast("Failed: " + e.message, true); }
 });
-// History: deleted and edited messages kept by cinder, searchable.
-async function searchHistory() {
-  const q = $("hist-q").value.trim();
+// History: deleted and edited messages kept by cinder, searchable, by pages.
+let histNext = null;
+function histQuery() {
+  return "q=" + encodeURIComponent($("hist-q").value.trim()) + "&kind=" + $("hist-kind").value;
+}
+function histItem(m) {
+  const link = `https://discord.com/channels/${m.guild_id || "@me"}/${m.channel_id}/${m.id}`;
+  const meta = el("div", { class: "hist-meta" }, el("b", {}, m.author), " · " + m.place + " · " + new Date(m.time * 1000).toLocaleString() + " ",
+    el("a", { href: link, target: "_blank", rel: "noopener noreferrer" }, "open"));
+  if (m.deleted) meta.append(el("span", { class: "badge del" }, "deleted"));
+  if (m.edited) meta.append(el("span", { class: "badge ed" }, "edited"));
+  const item = el("div", { class: "hist-item" }, meta, el("div", { class: "hist-text" + (m.deleted ? " del" : "") }, m.content || "(no text)"));
+  for (const old of m.previous) item.append(el("div", { class: "hist-old" }, "↳ " + old));
+  return item;
+}
+async function searchHistory(more) {
+  const query = histQuery() + (more && histNext ? "&before=" + histNext : "");
   let data;
-  try { data = await api("GET", "history?q=" + encodeURIComponent(q)); } catch (e) { return; }
-  const box = $("hist"); box.replaceChildren();
-  if (!data.items.length) { box.append(el("div", { class: "hist-empty" }, q ? "Nothing found." : "Nothing kept yet.")); return; }
-  for (const m of data.items) {
-    const link = `https://discord.com/channels/${m.guild_id || "@me"}/${m.channel_id}/${m.id}`;
-    const meta = el("div", { class: "hist-meta" }, el("b", {}, m.author), " · " + m.place + " · " + new Date(m.time * 1000).toLocaleString() + " ",
-      el("a", { href: link, target: "_blank", rel: "noopener noreferrer" }, "open"));
-    if (m.deleted) meta.append(el("span", { class: "badge del" }, "deleted"));
-    if (m.edited) meta.append(el("span", { class: "badge ed" }, "edited"));
-    const item = el("div", { class: "hist-item" }, meta, el("div", { class: "hist-text" + (m.deleted ? " del" : "") }, m.content || "(no text)"));
-    for (const old of m.previous) item.append(el("div", { class: "hist-old" }, "↳ " + old));
-    box.append(item);
+  try { data = await api("GET", "history?" + query); } catch (e) { return; }
+  const box = $("hist");
+  if (!more) box.replaceChildren();
+  if (!more && !data.items.length) {
+    const filtered = $("hist-q").value.trim() || $("hist-kind").value !== "all";
+    box.append(el("div", { class: "hist-empty" }, filtered ? "Nothing found." : "Nothing kept yet."));
   }
+  for (const m of data.items) box.append(histItem(m));
+  histNext = data.next;
+  $("hist-more").hidden = !data.more;
 }
 let histTimer;
-$("hist-q").addEventListener("input", () => { clearTimeout(histTimer); histTimer = setTimeout(searchHistory, 250); });
+$("hist-q").addEventListener("input", () => { clearTimeout(histTimer); histTimer = setTimeout(() => searchHistory(false), 250); });
+$("hist-kind").addEventListener("change", () => searchHistory(false));
+$("hist-more").addEventListener("click", () => searchHistory(true));
+$("hist-export").addEventListener("click", async () => {
+  const format = $("hist-format").value;
+  try {
+    const res = await fetch("/__cinder/api/history/export?format=" + format + "&" + histQuery(), { headers: { "x-cinder-token": TOKEN } });
+    if (!res.ok) throw new Error(await res.text());
+    const name = (res.headers.get("content-disposition") || "").match(/filename="([^"]+)"/)?.[1] || "cinder-messages." + format;
+    const url = URL.createObjectURL(await res.blob());
+    const link = el("a", { href: url, download: name });
+    document.body.append(link); link.click(); link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast("Exported ✓ The file holds messages: keep it private.");
+  } catch (e) { toast("Failed: " + e.message, true); }
+});
 // Changes made from the tray menu or with !cinder show up here too.
 document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
-load().then(searchHistory);
+load().then(() => searchHistory(false));
 </script>
 </body>
 </html>
