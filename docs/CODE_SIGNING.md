@@ -22,7 +22,13 @@ Every member uses multi-factor authentication on GitHub and SignPath.
 
 ## Privacy
 
-cinder only talks to Discord's servers, on behalf of Discord Phoenix, as Phoenix itself does. It sends nothing to its authors or to any other server: no telemetry, no update check. Its local data (message history, attachment cache, settings) stays on your computer. See [SECURITY.md](../SECURITY.md).
+cinder proxies Discord Phoenix's own traffic and talks to Discord's servers on its behalf, as Phoenix itself does. Some mods call Discord's API for you: a friend invite, marking channels as read, loading a linked message or a server's details.
+
+Other connections:
+- **Updates:** cinder checks this repository's releases on GitHub. It can be turned off in the settings.
+- **Optional mods:** a few use an outside service and say so in the settings: Translate (Google Translate, only the message you translate), Music presence (Last.fm or ListenBrainz), DeArrow, USRBG and ReviewDB. All but Translate are off by default.
+
+cinder has no telemetry and sends nothing to its authors. Its local data (message history, attachment cache, settings) stays on your computer. See [SECURITY.md](../SECURITY.md).
 
 ## Setting it up (maintainers)
 
