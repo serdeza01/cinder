@@ -138,9 +138,9 @@ pub fn reply(app: &Arc<App>, channel_id: u64, text: &str, nonce: Value) -> Value
     let id = next_snowflake();
     let author = {
         let s = app.session.lock().unwrap();
-        s.self_user.clone().unwrap_or_else(|| {
-            json!({ "id": s.self_id.unwrap_or_default().to_string(), "username": "cinder", "discriminator": "0" })
-        })
+        s.self_user.clone().unwrap_or_else(
+            || json!({ "id": s.self_id.unwrap_or_default().to_string(), "username": "cinder", "discriminator": "0" }),
+        )
     };
     let msg = json!({
         "id": id.to_string(),

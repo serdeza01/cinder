@@ -68,7 +68,9 @@ impl Route {
             let segs: Vec<&str> = rest.trim_matches('/').split('/').collect();
             let id = |s: &str| s.parse::<u64>().ok();
             return match (method.as_str(), segs.as_slice()) {
-                ("POST", ["channels", c, "typing"]) => id(c).map_or(Route::Other, |channel_id| Route::Typing { channel_id }),
+                ("POST", ["channels", c, "typing"]) => {
+                    id(c).map_or(Route::Other, |channel_id| Route::Typing { channel_id })
+                }
                 ("GET", ["channels", c, "messages"]) => {
                     id(c).map_or(Route::Other, |channel_id| Route::MessageList { channel_id })
                 }
@@ -234,7 +236,10 @@ pub async fn handle(req: Request<Incoming>, host: String, app: Arc<App>) -> Resu
             if cacheable {
                 let headers = upstream.headers().clone();
                 let bytes = upstream.bytes().await?;
-                let ct = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("application/octet-stream");
+                let ct = headers
+                    .get(header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("application/octet-stream");
                 if let Err(e) = app.attachments.store(key, ct, &bytes) {
                     debug!("attachment cache: {e}");
                 }
@@ -253,10 +258,19 @@ pub async fn handle(req: Request<Incoming>, host: String, app: Arc<App>) -> Resu
 
 /// Attachment of a deleted message: from Discord if still available, otherwise
 /// from the cache, tinted red when it is an image.
-async fn serve_deleted_attachment(app: &App, key: &AttachmentKey, upstream: Option<reqwest::Response>) -> Result<Response<Body>> {
+async fn serve_deleted_attachment(
+    app: &App,
+    key: &AttachmentKey,
+    upstream: Option<reqwest::Response>,
+) -> Result<Response<Body>> {
     let mut found: Option<(String, Vec<u8>)> = None;
     if let Some(resp) = upstream.filter(|r| r.status() == StatusCode::OK && !is_encoded(r.headers())) {
-        let ct = resp.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("application/octet-stream").to_string();
+        let ct = resp
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("application/octet-stream")
+            .to_string();
         let bytes = resp.bytes().await?.to_vec();
         if let Err(e) = app.attachments.store(key, &ct, &bytes) {
             debug!("attachment cache: {e}");
@@ -323,7 +337,11 @@ fn cached_attachment(app: &App, key: &AttachmentKey) -> Option<Response<Body>> {
         .ok()
 }
 
-fn copy_headers(builder: http::response::Builder, headers: &HeaderMap, drop_body_headers: bool) -> http::response::Builder {
+fn copy_headers(
+    builder: http::response::Builder,
+    headers: &HeaderMap,
+    drop_body_headers: bool,
+) -> http::response::Builder {
     let mut builder = builder;
     for (name, value) in headers {
         if is_hop_by_hop(name) {
@@ -338,7 +356,8 @@ fn copy_headers(builder: http::response::Builder, headers: &HeaderMap, drop_body
 }
 
 fn bytes_response(status: StatusCode, headers: &HeaderMap, body: Bytes) -> Result<Response<Body>> {
-    let builder = copy_headers(Response::builder().status(status), headers, true).header(header::CONTENT_LENGTH, body.len());
+    let builder =
+        copy_headers(Response::builder().status(status), headers, true).header(header::CONTENT_LENGTH, body.len());
     Ok(builder.body(full(body))?)
 }
 
@@ -356,7 +375,10 @@ mod tests {
     fn classifies_routes() {
         let get = Method::GET;
         let post = Method::POST;
-        assert_eq!(Route::classify("discord.com", &post, "/api/v9/channels/123/typing", None), Route::Typing { channel_id: 123 });
+        assert_eq!(
+            Route::classify("discord.com", &post, "/api/v9/channels/123/typing", None),
+            Route::Typing { channel_id: 123 }
+        );
         assert_eq!(
             Route::classify("discord.com", &get, "/api/v10/channels/123/messages", Some("limit=50")),
             Route::MessageList { channel_id: 123 }
@@ -379,6 +401,9 @@ mod tests {
             ),
             Route::Reaction { channel_id: 1, message_id: 2, emoji: "🗑️".to_string() }
         );
-        assert!(matches!(Route::classify("cdn.discordapp.com", &get, "/attachments/1/2/a.png", None), Route::Attachment(_)));
+        assert!(matches!(
+            Route::classify("cdn.discordapp.com", &get, "/attachments/1/2/a.png", None),
+            Route::Attachment(_)
+        ));
     }
 }

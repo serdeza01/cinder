@@ -24,11 +24,7 @@ const SYNC_LIMIT: usize = 1500;
 pub fn platform_icons(client_status: &Value) -> String {
     let mut icons = String::new();
     for (key, icon) in [("desktop", "💻"), ("mobile", "📱"), ("web", "🌐"), ("embedded", "🎮")] {
-        if client_status
-            .get(key)
-            .and_then(Value::as_str)
-            .is_some_and(|s| s != "offline" && s != "invisible")
-        {
+        if client_status.get(key).and_then(Value::as_str).is_some_and(|s| s != "offline" && s != "invisible") {
             icons.push_str(icon);
         }
     }
@@ -52,10 +48,7 @@ pub fn presence_user_id(p: &Value) -> Option<u64> {
 }
 
 fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or_default()
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or_default()
 }
 
 /// Remembers a full user object (with `username`), as received.
@@ -124,9 +117,7 @@ pub fn decorate_status(p: &mut Value, typing: bool, icons: &str) -> bool {
 
 /// Is `user` currently typing in a DM (not a group DM)?
 pub fn is_typing_in_dm(s: &Session, user: u64) -> bool {
-    s.typing
-        .iter()
-        .any(|(channel, users)| !s.group_dms.contains_key(channel) && users.contains_key(&user))
+    s.typing.iter().any(|(channel, users)| !s.group_dms.contains_key(channel) && users.contains_key(&user))
 }
 
 /// Decorates a presence (object with `status` and `client_status`).
@@ -387,10 +378,11 @@ mod tests {
     #[test]
     fn message_author_gets_icons() {
         let app = App::for_tests();
-        app.session.lock().unwrap().presences.insert(
-            2,
-            json!({"user": {"id": "2"}, "status": "online", "client_status": {"mobile": "online"}}),
-        );
+        app.session
+            .lock()
+            .unwrap()
+            .presences
+            .insert(2, json!({"user": {"id": "2"}, "status": "online", "client_status": {"mobile": "online"}}));
         let mut msg = json!({"author": {"id": "2", "username": "rick", "global_name": "Rick"}, "content": "yo"});
         assert!(decorate_message_author(&app, &mut msg));
         assert_eq!(msg["author"]["global_name"], "Rick 📱");

@@ -185,7 +185,14 @@ pub fn maybe_refresh_private_channels(app: &Arc<App>, headers: &HeaderMap) {
         return;
     }
     let mut copied = HeaderMap::new();
-    for name in ["authorization", "user-agent", "x-super-properties", "x-discord-locale", "x-discord-timezone", "accept-language"] {
+    for name in [
+        "authorization",
+        "user-agent",
+        "x-super-properties",
+        "x-discord-locale",
+        "x-discord-timezone",
+        "accept-language",
+    ] {
         if let Some(v) = headers.get(name) {
             copied.insert(header::HeaderName::from_static(name), v.clone());
         }
@@ -305,7 +312,10 @@ pub fn patch_profile(app: &App, user_id: u64, body: &[u8]) -> Result<Option<Vec<
         debug!("profile {user_id}: shape {}", crate::util::shape(&v, 2));
     }
     if groups.is_empty() {
-        debug!("profile {user_id}: no mutual group ({} group DM(s) known)", app.session.lock().unwrap().group_dms.len());
+        debug!(
+            "profile {user_id}: no mutual group ({} group DM(s) known)",
+            app.session.lock().unwrap().group_dms.len()
+        );
         return Ok(None);
     }
     let block = bio_block(&groups, cfg.mutual_groups.format, cfg.mutual_groups.max_listed);

@@ -236,10 +236,7 @@ pub fn uninstall(paths: &Paths, cfg: &Config, ca: &Ca) -> Result<()> {
     // a few seconds after cinder exits.
     let dir = exe.parent().map(Path::to_path_buf);
     if let Some(dir) = dir {
-        let _ = hidden_command("cmd")
-            .args(["/C", "ping -n 4 127.0.0.1 >NUL & rmdir /S /Q"])
-            .arg(&dir)
-            .spawn();
+        let _ = hidden_command("cmd").args(["/C", "ping -n 4 127.0.0.1 >NUL & rmdir /S /Q"]).arg(&dir).spawn();
     }
     info!("uninstalled");
     Ok(())
@@ -262,8 +259,11 @@ mod tests {
 
     #[test]
     fn parses_shortcut_backups() {
-        let value: Value = serde_json::from_str(r#"[{"path":"C:\\a.lnk","target":"C:\\D\\Discord.exe","args":"","icon":",0"}]"#).unwrap();
-        let list: Vec<ShortcutBackup> = value.as_array().unwrap().iter().filter_map(|v| serde_json::from_value(v.clone()).ok()).collect();
+        let value: Value =
+            serde_json::from_str(r#"[{"path":"C:\\a.lnk","target":"C:\\D\\Discord.exe","args":"","icon":",0"}]"#)
+                .unwrap();
+        let list: Vec<ShortcutBackup> =
+            value.as_array().unwrap().iter().filter_map(|v| serde_json::from_value(v.clone()).ok()).collect();
         assert_eq!(list[0].target, r"C:\D\Discord.exe");
     }
 }

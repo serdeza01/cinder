@@ -416,8 +416,7 @@ mod tests {
 
     #[test]
     fn code_blocks_resolve_mentions_and_emojis() {
-        let mut cfg = MessageLoggerConfig::default();
-        cfg.deleted_style = DeletedStyle::Ansi;
+        let cfg = MessageLoggerConfig { deleted_style: DeletedStyle::Ansi, ..Default::default() };
         let m = json!({"mentions": [{"id": "42", "username": "alice", "global_name": "Alice"}]});
         let out = decorate("yo <@42> <@!7> <#9> <:pog:123> ```x```", &[], true, &cfg, &m);
         assert!(out.contains("yo @Alice @user #channel :pog: ˋˋˋxˋˋˋ"), "{out}");

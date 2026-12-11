@@ -212,7 +212,8 @@ pub fn spawn_watchdog(app: Arc<App>) {
                 }
                 let Ok(root) = discord_root(&cfg.launcher) else { continue };
                 let flag = proxy_flag(cfg.proxy.port);
-                let detached = procs.phoenix(&root, cfg.launcher.channel).iter().any(|p| p.main && !p.cmd.contains(&flag));
+                let detached =
+                    procs.phoenix(&root, cfg.launcher.channel).iter().any(|p| p.main && !p.cmd.contains(&flag));
                 if detached {
                     info!("Discord Phoenix was started without cinder: restarting it through cinder");
                     last_restart = Some(Instant::now());
