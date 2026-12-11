@@ -2,6 +2,7 @@
 //! cinder menu: turn mods on or off,
 //! clear the history, restart Discord, uninstall, quit.
 
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -11,7 +12,8 @@ use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuIt
 use tray_icon::{Icon, TrayIconBuilder};
 
 use crate::config::{Config, Paths};
-use crate::plugins::{commands, presence};
+use crate::plugins::commands;
+use crate::settings::{self, web, Mod};
 use crate::state::App;
 use crate::{install, launcher, proxy, ui};
 
@@ -27,7 +29,7 @@ cinder adds mods to Discord Phoenix.
 • 💻 📱 🌐 🎮 after a name show which devices someone is using.
 • Profiles list the group DMs you share with that person (click a group to open it).
 
-Open Discord as usual: cinder starts it for you. Use this menu to turn each mod on or off.";
+Open Discord as usual: cinder starts it for you. Turn each mod on or off from this menu, from Settings… (every option), or in Discord with !cinder mods.";
 
 /// Icon: a small ember (orange to red disc).
 fn ember_icon() -> Result<Icon> {
@@ -51,12 +53,9 @@ fn ember_icon() -> Result<Icon> {
 }
 
 struct Items {
-    logger: CheckMenuItem,
-    attachments: CheckMenuItem,
-    silent_typing: CheckMenuItem,
-    typing_indicator: CheckMenuItem,
-    devices: CheckMenuItem,
-    mutual_groups: CheckMenuItem,
+    /// One check item per mod.
+    mods: Vec<(Mod, CheckMenuItem)>,
+    settings: MenuItem,
     clear: MenuItem,
     restart: MenuItem,
     folder: MenuItem,
@@ -67,29 +66,24 @@ struct Items {
     quit: MenuItem,
 }
 
+/// Menus read `&` as a shortcut marker: `&&` shows a `&`.
+fn menu_text(text: &str) -> String {
+    text.replace('&', "&&")
+}
+
 fn build_menu(app: &App) -> Result<(Menu, Items)> {
     let cfg = app.cfg();
+    let startup = if cfg!(windows) { "Start with Windows" } else { "Start at login" };
     let items = Items {
-        logger: CheckMenuItem::new("Keep deleted && edited messages", true, cfg.message_logger.enabled, None),
-        attachments: CheckMenuItem::new("Keep deleted images && files", true, cfg.attachments.cache, None),
-        silent_typing: CheckMenuItem::new("Hide my typing indicator", true, cfg.silent_typing.enabled, None),
-        typing_indicator: CheckMenuItem::new(
-            "Show who is typing in my DM list",
-            true,
-            cfg.typing_indicator.dms || cfg.typing_indicator.groups,
-            None,
-        ),
-        devices: CheckMenuItem::new("Show device icons (💻 📱 🌐)", true, cfg.platform_indicators.enabled, None),
-        mutual_groups: CheckMenuItem::new("Show mutual groups in profiles", true, cfg.mutual_groups.enabled, None),
+        mods: Mod::ALL
+            .iter()
+            .map(|m| (*m, CheckMenuItem::new(menu_text(m.label()), true, m.is_on(&cfg), None)))
+            .collect(),
+        settings: MenuItem::new("Settings…", true, None),
         clear: MenuItem::new("Forget all deleted && edited messages", true, None),
         restart: MenuItem::new("Restart Discord with cinder", true, None),
         folder: MenuItem::new("Open cinder's folder", true, None),
-        autostart: CheckMenuItem::new(
-            "Start with Windows",
-            true,
-            install::autostart_enabled(cfg.launcher.channel),
-            None,
-        ),
+        autostart: CheckMenuItem::new(startup, true, install::autostart_enabled(cfg.launcher.channel), None),
         auto_attach: CheckMenuItem::new("Always open Discord through cinder", true, cfg.general.auto_attach, None),
         help: MenuItem::new("How it works…", true, None),
         uninstall: MenuItem::new("Uninstall cinder…", true, None),
@@ -103,12 +97,10 @@ fn build_menu(app: &App) -> Result<(Menu, Items)> {
     );
     menu.append(&title)?;
     menu.append(&PredefinedMenuItem::separator())?;
-    menu.append(&items.logger)?;
-    menu.append(&items.attachments)?;
-    menu.append(&items.silent_typing)?;
-    menu.append(&items.typing_indicator)?;
-    menu.append(&items.devices)?;
-    menu.append(&items.mutual_groups)?;
+    for (_, item) in &items.mods {
+        menu.append(item)?;
+    }
+    menu.append(&items.settings)?;
     menu.append(&PredefinedMenuItem::separator())?;
     menu.append(&items.clear)?;
     menu.append(&items.restart)?;
@@ -123,6 +115,36 @@ fn build_menu(app: &App) -> Result<(Menu, Items)> {
     Ok((menu, items))
 }
 
+/// Puts the check marks back in line with the settings, after a change made
+/// from the settings page or with `!cinder on|off`.
+fn sync(app: &App, items: &Items) {
+    let cfg = app.cfg();
+    for (m, item) in &items.mods {
+        item.set_checked(m.is_on(&cfg));
+    }
+    items.auto_attach.set_checked(cfg.general.auto_attach);
+    items.autostart.set_checked(install::autostart_enabled(cfg.launcher.channel));
+}
+
+/// Calls `sync` when the settings changed since the last call.
+struct Follower {
+    seen: u64,
+}
+
+impl Follower {
+    fn new(app: &App) -> Self {
+        Self { seen: app.cfg_version.load(Ordering::Relaxed) }
+    }
+
+    fn follow(&mut self, app: &App, items: &Items) {
+        let now = app.cfg_version.load(Ordering::Relaxed);
+        if now != self.seen {
+            self.seen = now;
+            sync(app, items);
+        }
+    }
+}
+
 enum Next {
     Continue,
     Quit,
@@ -130,30 +152,12 @@ enum Next {
 
 fn handle(app: &Arc<App>, rt: &Handle, items: &Items, event: &MenuEvent) -> Next {
     let id = &event.id;
-    if id == items.logger.id() {
-        let on = items.logger.is_checked();
-        app.update_cfg(|c| c.message_logger.enabled = on);
-        info!("message logger {}", if on { "on" } else { "off" });
-    } else if id == items.attachments.id() {
-        let on = items.attachments.is_checked();
-        app.update_cfg(|c| c.attachments.cache = on);
-        app.attachments.set_config(app.cfg().attachments.clone());
-    } else if id == items.silent_typing.id() {
-        let on = items.silent_typing.is_checked();
-        app.update_cfg(|c| c.silent_typing.enabled = on);
-    } else if id == items.typing_indicator.id() {
-        let on = items.typing_indicator.is_checked();
-        app.update_cfg(|c| {
-            c.typing_indicator.dms = on;
-            c.typing_indicator.groups = on;
-        });
-    } else if id == items.devices.id() {
-        let on = items.devices.is_checked();
-        app.update_cfg(|c| c.platform_indicators.enabled = on);
-        presence::refresh_names(app);
-    } else if id == items.mutual_groups.id() {
-        let on = items.mutual_groups.is_checked();
-        app.update_cfg(|c| c.mutual_groups.enabled = on);
+    if let Some((m, item)) = items.mods.iter().find(|(_, item)| item.id() == id) {
+        let on = item.is_checked();
+        settings::set_mod(app, *m, on);
+        info!("{} {}", m.id(), if on { "on" } else { "off" });
+    } else if id == items.settings.id() {
+        web::open_page(app);
     } else if id == items.clear.id() {
         if ui::ask("Forget every deleted and edited message kept by cinder?\n\nDeleted messages will disappear from Discord, edited ones will only show their current version.") {
             match commands::forget_all(app, None) {
@@ -178,7 +182,7 @@ fn handle(app: &Arc<App>, rt: &Handle, items: &Items, event: &MenuEvent) -> Next
         }
     } else if id == items.auto_attach.id() {
         let on = items.auto_attach.is_checked();
-        app.update_cfg(|c| c.general.auto_attach = on);
+        settings::update(app, |c| c.general.auto_attach = on);
     } else if id == items.help.id() {
         ui::info(HOW_IT_WORKS);
     } else if id == items.uninstall.id() {
@@ -236,10 +240,13 @@ fn tray_icon(app: &App, menu: Menu) -> Result<tray_icon::TrayIcon> {
 /// Shows the tray icon and runs the Windows message loop until "Quit".
 #[cfg(windows)]
 pub fn run(app: Arc<App>, rt: Handle) -> Result<()> {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{DispatchMessageW, GetMessageW, TranslateMessage, MSG};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DispatchMessageW, GetMessageW, SetTimer, TranslateMessage, MSG};
 
     let (menu, items) = build_menu(&app)?;
     let _tray = tray_icon(&app, menu)?;
+    let mut follower = Follower::new(&app);
+    // Wakes the loop every second to follow changes made elsewhere.
+    unsafe { SetTimer(std::ptr::null_mut(), 0, 1000, None) };
 
     let mut msg: MSG = unsafe { std::mem::zeroed() };
     loop {
@@ -257,6 +264,7 @@ pub fn run(app: Arc<App>, rt: Handle) -> Result<()> {
                 return Ok(());
             }
         }
+        follower.follow(&app, &items);
     }
     Ok(())
 }
@@ -264,6 +272,7 @@ pub fn run(app: Arc<App>, rt: Handle) -> Result<()> {
 /// Shows the menu bar icon and runs the macOS event loop until "Quit".
 #[cfg(target_os = "macos")]
 pub fn run(app: Arc<App>, rt: Handle) -> Result<()> {
+    use std::time::{Duration, Instant};
     use tao::event::{Event, StartCause};
     use tao::event_loop::{ControlFlow, EventLoopBuilder};
 
@@ -275,8 +284,11 @@ pub fn run(app: Arc<App>, rt: Handle) -> Result<()> {
     let (menu, items) = build_menu(&app)?;
     let mut menu = Some(menu);
     let mut tray = None;
+    let mut follower = Follower::new(&app);
     event_loop.run(move |event, _, control_flow| {
-        *control_flow = ControlFlow::Wait;
+        // Wakes up every second to follow changes made elsewhere.
+        *control_flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_secs(1));
+        follower.follow(&app, &items);
         match event {
             // On macOS the icon must be created once the event loop runs.
             Event::NewEvents(StartCause::Init) => {

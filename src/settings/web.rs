@@ -1,0 +1,270 @@
+//! The settings page, and the commands other cinder processes send.
+//!
+//! Served on cinder's proxy port (127.0.0.1 only) under `/__cinder/`. Every
+//! call except the page itself needs the control token, which only cinder
+//! knows: it puts it in the address it opens in the browser, and the page
+//! sends it back in a header (so other websites cannot use the API, even
+//! through the browser). The Host header is checked too, against DNS
+//! rebinding.
+
+use std::convert::Infallible;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Result;
+use http_body_util::{BodyExt, Limited};
+use hyper::body::Incoming;
+use hyper::header::{self, HeaderMap};
+use hyper::server::conn::http1;
+use hyper::service::service_fn;
+use hyper::{Method, Request, Response, StatusCode};
+use hyper_util::rt::TokioIo;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tracing::{info, warn};
+
+use crate::config::Config;
+use crate::http_hooks::{full, Body};
+use crate::plugins::commands;
+use crate::settings::{self, Mod};
+use crate::state::App;
+use crate::{install, launcher};
+
+pub const PREFIX: &str = "/__cinder/";
+pub const TOKEN_HEADER: &str = "x-cinder-token";
+const PAGE: &str = include_str!("page.html");
+const MAX_BODY: usize = 256 * 1024;
+
+/// Address of the settings page, token included.
+pub fn page_url(app: &App) -> String {
+    format!("http://127.0.0.1:{}{PREFIX}settings?t={}", app.cfg().proxy.port, app.control_token)
+}
+
+/// Opens the settings page in the default browser.
+pub fn open_page(app: &App) {
+    let url = page_url(app);
+    #[cfg(windows)]
+    let result = crate::util::hidden_command("rundll32").args(["url.dll,FileProtocolHandler", &url]).spawn();
+    #[cfg(not(windows))]
+    let result = std::process::Command::new("open").arg(&url).spawn();
+    if let Err(e) = result {
+        warn!("cannot open the settings page: {e}");
+    }
+}
+
+/// Serves one connection (the request head may already have been read: `stream` replays it).
+pub async fn serve<S>(stream: S, app: Arc<App>)
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let service = service_fn(move |req| {
+        let app = app.clone();
+        async move {
+            Ok::<_, Infallible>(route(req, &app).await.unwrap_or_else(|e| {
+                warn!("settings page: {e:#}");
+                text(StatusCode::INTERNAL_SERVER_ERROR, "cinder: error")
+            }))
+        }
+    });
+    http1::Builder::new().serve_connection(TokioIo::new(stream), service).await.ok();
+}
+
+fn host_allowed(headers: &HeaderMap, port: u16) -> bool {
+    let Some(host) = headers.get(header::HOST).and_then(|h| h.to_str().ok()) else { return false };
+    // `cinder` is what other cinder processes send.
+    host == "cinder" || host == format!("127.0.0.1:{port}") || host == format!("localhost:{port}")
+}
+
+fn authorized(headers: &HeaderMap, app: &App) -> bool {
+    headers.get(TOKEN_HEADER).and_then(|v| v.to_str().ok()) == Some(app.control_token.as_str())
+}
+
+async fn route(req: Request<Incoming>, app: &Arc<App>) -> Result<Response<Body>> {
+    let path = req.uri().path().strip_prefix(PREFIX).unwrap_or_default().to_string();
+    if !host_allowed(req.headers(), app.cfg().proxy.port) {
+        return Ok(text(StatusCode::FORBIDDEN, "forbidden"));
+    }
+    if req.method() == Method::GET && path == "settings" {
+        return Ok(page());
+    }
+    if !authorized(req.headers(), app) {
+        return Ok(text(StatusCode::FORBIDDEN, "forbidden"));
+    }
+    let method = req.method().clone();
+    match (method, path.as_str()) {
+        (Method::GET, "api/settings") => json_response(&state(app)?),
+        (Method::PUT, "api/settings") => {
+            let body = read_body(req).await?;
+            let cfg: Config = match serde_json::from_slice(&body) {
+                Ok(cfg) => cfg,
+                Err(e) => return Ok(text(StatusCode::BAD_REQUEST, &format!("invalid settings: {e}"))),
+            };
+            settings::replace(app, cfg);
+            info!("settings changed from the settings page");
+            json_response(&state(app)?)
+        }
+        (Method::PUT, "api/autostart") => {
+            #[derive(Deserialize)]
+            struct Autostart {
+                on: bool,
+            }
+            let body = read_body(req).await?;
+            let Ok(Autostart { on }) = serde_json::from_slice(&body) else {
+                return Ok(text(StatusCode::BAD_REQUEST, "invalid body"));
+            };
+            if let Err(e) = install::set_autostart(app.cfg().launcher.channel, on) {
+                return Ok(text(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")));
+            }
+            app.cfg_version.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            json_response(&state(app)?)
+        }
+        (Method::POST, "api/forget-all") => {
+            let n = commands::forget_all(app, None)?;
+            json_response(&json!({ "forgotten": n }))
+        }
+        (Method::POST, "api/restart-discord") => {
+            let app = app.clone();
+            tokio::task::spawn_blocking(move || {
+                if let Err(e) = launcher::ensure_running(&app, &[]) {
+                    warn!("restarting Discord: {e:#}");
+                }
+            });
+            json_response(&json!({ "ok": true }))
+        }
+        (Method::GET, "launch" | "exit" | "quit") => {
+            control(app, &path);
+            Ok(text(StatusCode::OK, "ok"))
+        }
+        _ => Ok(text(StatusCode::NOT_FOUND, "not found")),
+    }
+}
+
+/// What the page shows.
+fn state(app: &App) -> Result<Value> {
+    let cfg = app.cfg();
+    let (deleted, edited) = app.store.counts()?;
+    let mods: Vec<Value> =
+        Mod::ALL.iter().map(|m| json!({ "id": m.id(), "label": m.label(), "on": m.is_on(&cfg) })).collect();
+    Ok(json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "discord": cfg.launcher.channel.label(),
+        "os": std::env::consts::OS,
+        "autostart": install::autostart_enabled(cfg.launcher.channel),
+        "stats": { "deleted": deleted, "edited": edited },
+        "mods": mods,
+        "settings": *cfg,
+    }))
+}
+
+/// Commands sent by another cinder process.
+fn control(app: &Arc<App>, command: &str) {
+    match command {
+        "launch" => {
+            let app = app.clone();
+            tokio::task::spawn_blocking(move || {
+                if let Err(e) = launcher::ensure_running(&app, &[]) {
+                    warn!("starting Discord Phoenix: {e:#}");
+                }
+            });
+        }
+        "exit" => {
+            info!("asked to exit by another cinder process (update)");
+            tokio::spawn(async {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                std::process::exit(0);
+            });
+        }
+        "quit" => {
+            // Uninstall from another channel's instance: give Discord back
+            // without cinder, then exit.
+            info!("asked to quit by another cinder process (uninstall)");
+            let app = app.clone();
+            tokio::task::spawn_blocking(move || {
+                if let Err(e) = launcher::restart_without_cinder(&app) {
+                    warn!("restarting Discord: {e:#}");
+                }
+                std::process::exit(0);
+            });
+        }
+        _ => {}
+    }
+}
+
+async fn read_body(req: Request<Incoming>) -> Result<bytes::Bytes> {
+    Ok(Limited::new(req.into_body(), MAX_BODY).collect().await.map_err(|e| anyhow::anyhow!("{e}"))?.to_bytes())
+}
+
+fn page() -> Response<Body> {
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-store")
+        .header(header::REFERRER_POLICY, "no-referrer")
+        .header(header::X_FRAME_OPTIONS, "DENY")
+        .header(
+            header::CONTENT_SECURITY_POLICY,
+            "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; \
+             img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        )
+        .body(full(PAGE))
+        .expect("page response")
+}
+
+fn json_response(value: &Value) -> Result<Response<Body>> {
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(full(serde_json::to_vec(value)?))?)
+}
+
+fn text(status: StatusCode, body: &str) -> Response<Body> {
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .body(full(body.to_string()))
+        .expect("text response")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_local_hosts_are_allowed() {
+        let mut h = HeaderMap::new();
+        assert!(!host_allowed(&h, 47815));
+        for (host, ok) in [
+            ("127.0.0.1:47815", true),
+            ("localhost:47815", true),
+            ("cinder", true),
+            ("127.0.0.1:1234", false),
+            ("evil.example:47815", false),
+        ] {
+            h.insert(header::HOST, host.parse().unwrap());
+            assert_eq!(host_allowed(&h, 47815), ok, "{host}");
+        }
+    }
+
+    #[test]
+    fn api_needs_the_token() {
+        let app = App::for_tests();
+        let mut h = HeaderMap::new();
+        assert!(!authorized(&h, &app));
+        h.insert(TOKEN_HEADER, "wrong".parse().unwrap());
+        assert!(!authorized(&h, &app));
+        h.insert(TOKEN_HEADER, app.control_token.parse().unwrap());
+        assert!(authorized(&h, &app));
+    }
+
+    #[test]
+    fn state_lists_every_mod_and_the_settings() {
+        let app = App::for_tests();
+        let s = state(&app).unwrap();
+        assert_eq!(s["mods"].as_array().unwrap().len(), Mod::ALL.len());
+        assert!(s["settings"]["message_logger"]["enabled"].is_boolean());
+        let back: Config = serde_json::from_value(s["settings"].clone()).unwrap();
+        assert_eq!(back.proxy.port, app.cfg().proxy.port);
+    }
+}

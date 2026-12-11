@@ -3,8 +3,8 @@
 //! - Intercepted Discord domains: TLS is terminated here and requests go
 //!   through the plugins.
 //! - Everything else: raw TCP tunnel, nothing is decrypted.
-//! - `GET /__cinder/<command>` with the control token: commands from another
-//!   cinder process (a Discord shortcut while cinder is already running).
+//! - `/__cinder/…`: the settings page, and commands from another cinder
+//!   process (see `settings::web`).
 
 use std::convert::Infallible;
 use std::io::{self, Read, Write};
@@ -20,14 +20,12 @@ use hyper_util::rt::TokioIo;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsAcceptor;
-use tracing::{debug, info, warn};
+use tracing::{debug, warn};
 
+use crate::gateway;
 use crate::http_hooks::{self, full};
+use crate::settings::web::{self, PREFIX as CONTROL_PREFIX, TOKEN_HEADER};
 use crate::state::App;
-use crate::{gateway, launcher};
-
-const CONTROL_PREFIX: &str = "/__cinder/";
-const TOKEN_HEADER: &str = "x-cinder-token";
 
 pub async fn serve(listener: TcpListener, app: Arc<App>) -> Result<()> {
     loop {
@@ -80,11 +78,6 @@ async fn handle_client(mut sock: TcpStream, app: Arc<App>) -> Result<()> {
     req.parse(&buf[..head_end])?;
     let method = req.method.unwrap_or_default().to_string();
     let target = req.path.unwrap_or_default().to_string();
-    let token = req
-        .headers
-        .iter()
-        .find(|h| h.name.eq_ignore_ascii_case(TOKEN_HEADER))
-        .map(|h| String::from_utf8_lossy(h.value).to_string());
     let rest = buf[head_end..].to_vec();
 
     if method.eq_ignore_ascii_case("CONNECT") {
@@ -95,51 +88,13 @@ async fn handle_client(mut sock: TcpStream, app: Arc<App>) -> Result<()> {
         } else {
             tunnel(sock, rest, &host, port).await
         }
-    } else if let Some(command) = target.strip_prefix(CONTROL_PREFIX) {
-        control(sock, &app, command, token.as_deref()).await
+    } else if target.starts_with(CONTROL_PREFIX) {
+        // Settings page and commands from other cinder processes.
+        web::serve(Prefixed::new(buf, sock), app).await;
+        Ok(())
     } else {
         plain_http(sock, &buf[..head_end], rest, &target).await
     }
-}
-
-/// Commands from another cinder process.
-async fn control(mut sock: TcpStream, app: &Arc<App>, command: &str, token: Option<&str>) -> Result<()> {
-    if token != Some(app.control_token.as_str()) {
-        sock.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await?;
-        return Ok(());
-    }
-    sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").await?;
-    match command {
-        "launch" => {
-            let app = app.clone();
-            tokio::task::spawn_blocking(move || {
-                if let Err(e) = launcher::ensure_running(&app, &[]) {
-                    warn!("starting Discord Phoenix: {e:#}");
-                }
-            });
-        }
-        "exit" => {
-            info!("asked to exit by another cinder process (update)");
-            tokio::spawn(async {
-                tokio::time::sleep(Duration::from_millis(200)).await;
-                std::process::exit(0);
-            });
-        }
-        "quit" => {
-            // Uninstall from another channel's instance: give Discord back
-            // without cinder, then exit.
-            info!("asked to quit by another cinder process (uninstall)");
-            let app = app.clone();
-            tokio::task::spawn_blocking(move || {
-                if let Err(e) = launcher::restart_without_cinder(&app) {
-                    warn!("restarting Discord: {e:#}");
-                }
-                std::process::exit(0);
-            });
-        }
-        _ => {}
-    }
-    Ok(())
 }
 
 /// Sends a command to the cinder process already running. Returns `true` if it answered.
