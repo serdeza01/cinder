@@ -8,6 +8,7 @@ All notable changes to cinder are listed here. The format follows [Keep a Change
 - Releases list the SHA-256 of their files (`SHA256SUMS.txt`), and the release workflow can sign `cinder.exe` through SignPath Foundation once it is set up (see `docs/CODE_SIGNING.md`), so that SmartScreen and Smart App Control trust it.
 - cinder is now open source under the Apache License 2.0, with a NOTICE file crediting its creator.
 - Contribution rules: protected `main`, required review and CI, Conventional Commits PR titles (checked), issue templates, security policy, code of conduct, Dependabot.
+- Website for GitHub Pages (`docs/index.html`), and an *official downloads* notice in the README against fake builds.
 - Settings page: **Settings…** in the cinder menu, or `!cinder settings`, opens every mod and every option in your browser (served by cinder on 127.0.0.1, protected by a token). Changes apply right away, and the menu follows.
 - `!cinder mods`, `!cinder on <mod>` and `!cinder off <mod>` turn mods on or off from Discord.
 - Quick forget: reply 🗑️ (or `!cinder forget`) to a deleted or edited message to forget it at once. The reply is never sent to Discord; a 🗑️ reply to a normal message is sent as usual.

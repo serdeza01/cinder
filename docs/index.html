@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cinder: mods for Discord Phoenix</title>
+<meta name="description" content="cinder brings Vencord-style mods to Discord Phoenix, Discord's new native Rust client: message logger, silent typing, typing and device indicators, mutual groups, clean links. Open source, no injection.">
+<meta property="og:title" content="cinder: mods for Discord Phoenix">
+<meta property="og:description" content="Message logger, silent typing, typing & device indicators, mutual groups, clean links. Open source, no injection.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://serdeza01.github.io/cinder/">
+<link rel="canonical" href="https://serdeza01.github.io/cinder/">
+<style>
+  :root { --bg: #111214; --panel: #1e1f22; --panel-2: #2b2d31; --line: #3f4147; --text: #f2f3f5; --muted: #b5bac1;
+          --ember: #f26b3a; --ember-2: #ff9a5c; color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.55 "Segoe UI", system-ui, -apple-system, sans-serif; }
+  a { color: var(--ember-2); }
+  .wrap { max-width: 980px; margin: 0 auto; padding: 0 22px; }
+  nav { display: flex; align-items: center; gap: 18px; padding: 18px 0; }
+  nav .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 20px; color: var(--text); text-decoration: none; }
+  nav .spacer { flex: 1; }
+  nav a.link { color: var(--muted); text-decoration: none; font-size: 15px; }
+  nav a.link:hover { color: var(--text); }
+  @media (max-width: 560px) { nav a.link:not(:last-child) { display: none; } .hero { padding-top: 40px; } }
+  html, body { overflow-x: hidden; }
+  .logo { width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; font-size: 19px;
+          background: radial-gradient(circle at 35% 30%, var(--ember-2), var(--ember) 60%, #b8401a); }
+  .hero { text-align: center; padding: 70px 0 50px; }
+  .hero h1 { font-size: clamp(34px, 6vw, 56px); line-height: 1.1; margin: 0 0 16px; letter-spacing: -.5px; }
+  .hero h1 span { background: linear-gradient(90deg, var(--ember-2), var(--ember)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .hero p { color: var(--muted); font-size: 19px; max-width: 640px; margin: 0 auto 30px; }
+  .buttons { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; }
+  .btn { display: inline-block; padding: 12px 22px; border-radius: 10px; font-weight: 600; text-decoration: none; border: 1px solid var(--line); color: var(--text); background: var(--panel-2); }
+  .btn.primary { background: var(--ember); border-color: var(--ember); color: #fff; }
+  .btn:hover { filter: brightness(1.1); }
+  .small { color: var(--muted); font-size: 13px; margin-top: 14px; }
+  h2 { font-size: 28px; margin: 60px 0 22px; text-align: center; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 14px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 20px; }
+  .card h3 { margin: 0 0 8px; font-size: 17px; }
+  .card p { margin: 0; color: var(--muted); font-size: 15px; }
+  .icon { font-size: 26px; margin-bottom: 10px; }
+  .demo { font-family: Consolas, "SF Mono", monospace; font-size: 14px; background: var(--panel-2); border-radius: 8px; padding: 10px 12px; margin-top: 12px; }
+  .red { color: #f26b6b; } .grey { color: #8e9297; }
+  ol.steps { counter-reset: s; list-style: none; padding: 0; max-width: 680px; margin: 0 auto; }
+  ol.steps li { counter-increment: s; position: relative; padding: 0 0 18px 50px; }
+  ol.steps li::before { content: counter(s); position: absolute; left: 0; top: -2px; width: 34px; height: 34px; border-radius: 50%;
+                        background: var(--panel-2); border: 1px solid var(--line); display: grid; place-items: center; font-weight: 700; }
+  .faq details { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 18px; margin-bottom: 10px; }
+  .faq summary { cursor: pointer; font-weight: 600; }
+  .faq p { color: var(--muted); margin: 10px 0 0; }
+  .warn { border-color: #f26b3a66; background: #f26b3a12; }
+  footer { margin: 70px 0 40px; text-align: center; color: var(--muted); font-size: 14px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <nav>
+    <a class="brand" href="./"><span class="logo" aria-hidden="true">🔥</span>cinder</a>
+    <span class="spacer"></span>
+    <a class="link" href="#features">Features</a>
+    <a class="link" href="#install">Install</a>
+    <a class="link" href="#faq">FAQ</a>
+    <a class="link" href="https://github.com/serdeza01/cinder">GitHub</a>
+  </nav>
+
+  <section class="hero">
+    <h1>Mods for <span>Discord Phoenix</span></h1>
+    <p>Discord's new native client is written in Rust, so the classic client mods don't work on it. cinder brings their best features back, without touching Discord's files.</p>
+    <div class="buttons">
+      <a class="btn primary" href="https://github.com/serdeza01/cinder/releases/latest">Download for Windows</a>
+      <a class="btn" href="https://github.com/serdeza01/cinder">Source code</a>
+    </div>
+    <div class="small">Free and open source (Apache 2.0) · Windows 10/11 · macOS (experimental) · Discord, PTB and Canary</div>
+  </section>
+
+  <h2 id="features">What it does</h2>
+  <div class="grid">
+    <div class="card"><div class="icon">🗑️</div><h3>Message logger</h3>
+      <p>Deleted messages stay visible in red, edited ones keep their previous versions. Ghost pings are flagged.</p>
+      <div class="demo"><div class="grey">see you at 8</div><div>see you at 9 <span class="grey">(edited)</span></div><div class="red">this message was deleted</div></div></div>
+    <div class="card"><div class="icon">🖼️</div><h3>Deleted images & files</h3><p>Attachments of deleted messages stay visible, tinted red, from a local cache.</p></div>
+    <div class="card"><div class="icon">🤫</div><h3>Silent typing</h3><p>Nobody sees "… is typing" when you write.</p></div>
+    <div class="card"><div class="icon">✍️</div><h3>Typing indicator</h3><p>See who is typing to you, right in your DM list.</p></div>
+    <div class="card"><div class="icon">💻</div><h3>Device indicators</h3><p>💻 📱 🌐 🎮 after a name show which devices someone is using.</p></div>
+    <div class="card"><div class="icon">👥</div><h3>Mutual groups</h3><p>Profiles list the group DMs you share with someone. Click one to open it.</p></div>
+    <div class="card"><div class="icon">🧼</div><h3>Clean links</h3><p>Trackers (utm_*, fbclid, YouTube and Spotify si…) are removed from the links you send.</p></div>
+    <div class="card"><div class="icon">⚙️</div><h3>Settings page</h3><p>Turn each mod on or off from the menu, a settings page, or <code>!cinder off typing</code> in Discord.</p></div>
+  </div>
+
+  <h2 id="install">Install in one click</h2>
+  <ol class="steps">
+    <li>Download <code>cinder.exe</code> from the <a href="https://github.com/serdeza01/cinder/releases/latest">official releases</a>.</li>
+    <li>Run it and click <b>Yes</b>. Windows asks you to trust a certificate named <i>Cinder Local CA (Discord domains only)</i>.</li>
+    <li>That's it: open Discord as usual. cinder starts with Windows and waits near the clock.</li>
+  </ol>
+
+  <h2>How it works</h2>
+  <div class="grid">
+    <div class="card"><h3>No injection</h3><p>Phoenix's files are never modified. cinder is a small local proxy that only Discord Phoenix uses, started with <code>--proxy-server</code>.</p></div>
+    <div class="card"><h3>Discord only</h3><p>Its local certificate is limited to Discord's domains by design (RFC 5280 name constraints) and is generated on your computer.</p></div>
+    <div class="card"><h3>Nothing leaves your PC</h3><p>No telemetry, no account, no server. Your history and settings stay on your computer. The code is open for anyone to check.</p></div>
+  </div>
+
+  <h2 id="faq">FAQ</h2>
+  <div class="faq">
+    <details class="warn" open><summary>Where can I download cinder safely?</summary>
+      <p><b>Only</b> from <a href="https://github.com/serdeza01/cinder/releases">github.com/serdeza01/cinder/releases</a>. Fake Discord mods are a common way to steal accounts: never run a "cinder" from anywhere else, and check the SHA-256 listed with each release.</p></details>
+    <details><summary>Is it allowed by Discord?</summary>
+      <p>No: client modifications are against Discord's Terms of Service, like every client mod. cinder only changes what you see on your own client, and never automates anything on Discord's servers. Use it at your own risk.</p></details>
+    <details><summary>Windows blocks it (SmartScreen, Smart App Control)</summary>
+      <p>cinder is not code-signed yet. SmartScreen: click <i>More info → Run anyway</i>. Smart App Control blocks unsigned apps until releases are signed, which is in progress through SignPath Foundation's free program for open-source projects.</p></details>
+    <details><summary>Does it slow Discord down?</summary>
+      <p>cinder is written in Rust like Phoenix. It only decodes the events its mods need and forwards everything else untouched, so it uses very little CPU and memory.</p></details>
+    <details><summary>Is it related to Vencord?</summary>
+      <p>cinder's mods are modeled on Vencord's plugins, which do this on Discord's classic client, and it thanks them for it. It contains no Vencord code and is not affiliated with Vencord or Discord.</p></details>
+  </div>
+
+  <footer>
+    cinder is created by <a href="https://github.com/serdeza01">serdeza</a> and built with <a href="https://claude.com/claude-code">Claude Code</a>.<br>
+    Free software under the Apache License 2.0. Not affiliated with Discord Inc. or Vencord.
+  </footer>
+</div>
+</body>
+</html>
