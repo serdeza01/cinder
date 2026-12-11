@@ -182,7 +182,7 @@ impl Default for MessageLoggerConfig {
             ignore_self: true,
             ignore_bots: false,
             log_guilds: true,
-            deleted_style: DeletedStyle::Embed,
+            deleted_style: DeletedStyle::Ansi,
             tint_deleted_attachments: true,
             max_history: 5,
             retention_days: 14,

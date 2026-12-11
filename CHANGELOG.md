@@ -9,6 +9,9 @@ All notable changes to cinder are listed here. The format follows [Keep a Change
 - `CONTRIBUTING.md`, pull request template and this changelog.
 - Credits to Vencord, and how cinder was built (with Claude Code), in the README.
 
+### Changed
+- Deleted messages are shown in red text again by default (`deleted_style = "ansi"`). The card with a red bar is still available with `deleted_style = "embed"`.
+
 ## [0.2.0] - 2026-12-11
 
 ### Added

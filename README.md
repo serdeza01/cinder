@@ -8,7 +8,7 @@ Mods for **Discord Phoenix**, Discord's new native client written in Rust. Think
 
 | Mod | What it does |
 | --- | --- |
-| **Message logger** | Deleted messages stay visible in a red card. Edited messages show their previous versions in small grey text above them. |
+| **Message logger** | Deleted messages stay visible, in red. Edited messages show their previous versions in small grey text above them. |
 | **Deleted attachments** | Images and files of deleted messages stay visible (kept in a local cache), and deleted images are tinted red. |
 | **Silent typing** | Nobody sees "… is typing" when you type, in servers or DMs. |
 | **Typing indicator** | "✍️ typing…" appears in your DM list when someone is typing to you, and ✍️ before the name of a group DM where someone is typing. |
@@ -65,7 +65,7 @@ Most options are in the tray menu. Advanced options are in `%APPDATA%\cinder\con
 ignore_self = true          # your own messages are not kept
 ignore_bots = false
 log_guilds = true           # false = DMs and group DMs only
-deleted_style = "embed"     # "embed" (red card), "ansi" (red code block), "subtext", "diff"
+deleted_style = "ansi"      # "ansi" (red text), "embed" (card with a red bar), "subtext", "diff"
 tint_deleted_attachments = true
 max_history = 5
 retention_days = 14         # messages never edited or deleted

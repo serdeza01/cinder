@@ -4,7 +4,7 @@
 //! - `MESSAGE_UPDATE`: previous versions are shown above the message, in small
 //!   grey text.
 //! - `MESSAGE_DELETE`: the event is not forwarded to Phoenix. It gets a message
-//!   update instead, showing the message as deleted (red card by default).
+//!   update instead, showing the message as deleted (red text by default).
 //! - History (`GET /channels/{id}/messages`): deleted messages are inserted
 //!   back and edited ones decorated, so everything survives a restart.
 
@@ -423,8 +423,23 @@ mod tests {
     }
 
     #[test]
-    fn deleted_messages_become_red_cards_with_tinted_attachments() {
+    fn deleted_messages_are_red_by_default() {
         let app = App::for_tests();
+        on_create(&app, &msg("100", "hello")).unwrap();
+        let mut upd = msg("100", "hello!");
+        on_update(&app, &mut upd).unwrap();
+
+        let kept = on_delete(&app, &json!({"id": "100", "channel_id": "10"})).unwrap().unwrap();
+        assert_eq!(kept["content"], "```ansi\n\u{1b}[30mhello\n\u{1b}[31mhello!\n```");
+        assert!(kept["embeds"].as_array().unwrap().is_empty());
+        assert!(kept["edited_timestamp"].is_null());
+        assert!(kept["attachments"][0]["url"].as_str().unwrap().ends_with("&cinder=deleted"));
+    }
+
+    #[test]
+    fn embed_style_shows_red_cards() {
+        let app = App::for_tests();
+        app.update_cfg(|c| c.message_logger.deleted_style = DeletedStyle::Embed);
         app.session.lock().unwrap().self_id = Some(1);
 
         on_create(&app, &msg("100", "hello")).unwrap();
@@ -469,7 +484,7 @@ mod tests {
         let out: Vec<Value> = serde_json::from_slice(&out).unwrap();
         let ids: Vec<&str> = out.iter().map(|m| m["id"].as_str().unwrap()).collect();
         assert_eq!(ids, vec!["400", "300", "200", "100"]);
-        assert_eq!(out[0]["embeds"][0]["description"], "d");
+        assert_eq!(out[0]["content"], "```ansi\n\u{1b}[31md\n```");
 
         // Older page: only deleted messages inside the range.
         let page = serde_json::to_vec(&vec![msg("100", "a")]).unwrap();
