@@ -5,12 +5,14 @@ pub mod actions;
 pub mod clean_links;
 pub mod commands;
 pub mod discord_app;
+pub mod external;
 pub mod guilds;
 pub mod message_logger;
 pub mod mutual_groups;
 pub mod outgoing;
 pub mod presence;
 pub mod received;
+pub mod risky;
 pub mod silent_typing;
 pub mod status;
 pub mod typing;
@@ -88,7 +90,7 @@ fn process(app: &Arc<App>, t: &str, raw: &[u8]) -> Result<Option<Vec<Vec<u8>>>> 
             guilds::on_ready(app, raw)?;
             received::on_ready(app, raw)?;
             actions::on_ready(app, raw)?;
-            return outgoing::patch_ready(app, raw);
+            return patch_ready(app, raw);
         }
         "MESSAGE_CREATE"
         | "MESSAGE_UPDATE"
@@ -146,7 +148,7 @@ fn dispatch(app: &Arc<App>, t: &str, v: &mut Value) -> Result<Action> {
             received::observe_message(app, d);
             // Logged as is first, decorated afterwards.
             message_logger::on_create(app, d)?;
-            let decorated = presence::decorate_message_author(app, d);
+            let decorated = presence::decorate_message_author(app, d) | external::dearrow(app, d);
             received::enrich_later(app, d);
             Ok(if adjusted || decorated { Action::Modified } else { Action::Pass })
         }
@@ -156,7 +158,7 @@ fn dispatch(app: &Arc<App>, t: &str, v: &mut Value) -> Result<Action> {
             }
             let adjusted = received::adjust_message(app, d);
             let content = message_logger::on_update(app, d)?;
-            let author = presence::decorate_message_author(app, d);
+            let author = presence::decorate_message_author(app, d) | external::dearrow(app, d);
             Ok(if adjusted || content || author { Action::Modified } else { Action::Pass })
         }
         "MESSAGE_DELETE" => Ok(match message_logger::on_delete(app, d)? {
@@ -215,7 +217,7 @@ fn dispatch(app: &Arc<App>, t: &str, v: &mut Value) -> Result<Action> {
             actions::on_event(app, t, d);
             received::on_event(app, t, d);
             guilds::on_event(app, t, d);
-            Ok(Action::Pass)
+            Ok(if t == "GUILD_CREATE" && risky::reveal_channels(app, d) { Action::Modified } else { Action::Pass })
         }
         "RELATIONSHIP_ADD" | "RELATIONSHIP_REMOVE" | "VOICE_STATE_UPDATE" | "MESSAGE_ACK" => {
             actions::on_event(app, t, d);
@@ -229,6 +231,25 @@ fn dispatch(app: &Arc<App>, t: &str, v: &mut Value) -> Result<Action> {
             Ok(Action::Pass)
         }
     }
+}
+
+/// READY changed by the mods that need it (Fake Nitro's picker, experiments,
+/// hidden channels), parsed once for all of them.
+fn patch_ready(app: &Arc<App>, raw: &[u8]) -> Result<Option<Vec<Vec<u8>>>> {
+    let nitro = outgoing::wants_ready_patch(app);
+    let risky = risky::wants_ready_patch(app);
+    if !nitro && !risky {
+        return Ok(None);
+    }
+    let mut v: Value = serde_json::from_slice(raw)?;
+    let mut changed = false;
+    if nitro {
+        changed |= outgoing::patch_ready(&mut v);
+    }
+    if risky {
+        changed |= risky::patch_ready(app, &mut v);
+    }
+    Ok(changed.then(|| serde_json::to_vec(&v).map(|b| vec![b])).transpose()?)
 }
 
 fn dispatch_event(t: &str, seq: &Value, d: Value) -> Value {

@@ -492,6 +492,16 @@ pub struct ModsConfig {
     pub vc_narrator: bool,
     /// Translate messages from the right-click menu ([translate]).
     pub translate: bool,
+    /// YouTube embeds get DeArrow's title and thumbnail.
+    pub dearrow: bool,
+    /// Profiles without a banner get their USRBG banner.
+    pub usrbg: bool,
+    /// Profiles show their ReviewDB reviews.
+    pub review_db: bool,
+    /// Channels you cannot see are listed with a lock.
+    pub show_hidden_channels: bool,
+    /// Phoenix is told you are Discord staff (experiments).
+    pub experiments: bool,
 }
 
 impl Default for ModsConfig {
@@ -533,6 +543,11 @@ impl Default for ModsConfig {
             new_server_settings: false,
             vc_narrator: false,
             translate: true,
+            dearrow: false,
+            usrbg: false,
+            review_db: false,
+            show_hidden_channels: false,
+            experiments: false,
         }
     }
 }

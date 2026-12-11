@@ -9,7 +9,6 @@
 
 use std::sync::{LazyLock, Mutex};
 
-use anyhow::Result;
 use bytes::Bytes;
 use hyper::header::{self, HeaderMap};
 use regex::Regex;
@@ -59,15 +58,16 @@ pub fn rewrite_upload_slots(app: &App, body: Bytes) -> Bytes {
     serde_json::to_vec(&payload).map(Bytes::from).unwrap_or(body)
 }
 
-/// Fake Nitro's emoji picker: Phoenix is told you have Nitro.
-pub fn patch_ready(app: &App, raw: &[u8]) -> Result<Option<Vec<Vec<u8>>>> {
+/// Does Fake Nitro's emoji picker need READY to change?
+pub fn wants_ready_patch(app: &App) -> bool {
     let cfg = app.cfg();
-    if !cfg.mods.fake_nitro || !cfg.fake_nitro.unlock_picker || guilds::has_nitro(app) {
-        return Ok(None);
-    }
-    let mut v: Value = serde_json::from_slice(raw)?;
+    cfg.mods.fake_nitro && cfg.fake_nitro.unlock_picker && !guilds::has_nitro(app)
+}
+
+/// Fake Nitro's emoji picker: Phoenix is told you have Nitro.
+pub fn patch_ready(v: &mut Value) -> bool {
     v["d"]["user"]["premium_type"] = json!(2);
-    Ok(Some(vec![serde_json::to_vec(&v)?]))
+    true
 }
 
 fn transform(app: &App, cfg: &Config, channel_id: Option<u64>, payload: &mut Value) -> bool {

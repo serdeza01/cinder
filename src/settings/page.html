@@ -64,6 +64,16 @@
   textarea { width: 100%; min-height: 90px; resize: vertical; font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
   .opt.wide { flex-direction: column; align-items: stretch; }
   .warn { color: #f0b232; font-size: 12px; margin-top: 4px; }
+  .hist-item { padding: 10px 16px; border-top: 1px solid var(--line); font-size: 14px; }
+  .hist-meta { color: var(--faint); font-size: 12px; margin-bottom: 3px; }
+  .hist-meta b { color: var(--muted); }
+  .badge { font-size: 11px; padding: 1px 6px; border-radius: 99px; margin-left: 6px; }
+  .badge.del { background: #f23f4322; color: #ff8a8d; }
+  .badge.ed { background: #ffffff14; color: var(--muted); }
+  .hist-text { white-space: pre-wrap; word-break: break-word; }
+  .hist-text.del { color: #ff8a8d; }
+  .hist-old { color: var(--faint); font-size: 13px; white-space: pre-wrap; margin-top: 2px; }
+  .hist-empty { color: var(--faint); font-size: 13px; padding: 10px 16px; }
   .error-box { display: none; background: #f23f4318; border: 1px solid #f23f4355; color: #ffb3b5; padding: 14px 16px; border-radius: 10px; }
 </style>
 </head>
@@ -126,6 +136,8 @@
         <button class="danger" id="forget">Forget all deleted &amp; edited messages</button>
         <button id="restart">Restart Discord with cinder</button>
       </div>
+      <div class="row"><input type="search" id="hist-q" placeholder="Search the deleted and edited messages kept by cinder…" autocomplete="off"></div>
+      <div id="hist"></div>
     </div>
 
     <footer>Changes are saved and applied right away. ·
@@ -305,9 +317,29 @@ $("upd-action").addEventListener("click", async (e) => {
 $("restart").addEventListener("click", async () => {
   try { await api("POST", "restart-discord"); toast("Restarting Discord…"); } catch (e) { toast("Failed: " + e.message, true); }
 });
+// History: deleted and edited messages kept by cinder, searchable.
+async function searchHistory() {
+  const q = $("hist-q").value.trim();
+  let data;
+  try { data = await api("GET", "history?q=" + encodeURIComponent(q)); } catch (e) { return; }
+  const box = $("hist"); box.replaceChildren();
+  if (!data.items.length) { box.append(el("div", { class: "hist-empty" }, q ? "Nothing found." : "Nothing kept yet.")); return; }
+  for (const m of data.items) {
+    const link = `https://discord.com/channels/${m.guild_id || "@me"}/${m.channel_id}/${m.id}`;
+    const meta = el("div", { class: "hist-meta" }, el("b", {}, m.author), " · " + m.place + " · " + new Date(m.time * 1000).toLocaleString() + " ",
+      el("a", { href: link, target: "_blank", rel: "noopener noreferrer" }, "open"));
+    if (m.deleted) meta.append(el("span", { class: "badge del" }, "deleted"));
+    if (m.edited) meta.append(el("span", { class: "badge ed" }, "edited"));
+    const item = el("div", { class: "hist-item" }, meta, el("div", { class: "hist-text" + (m.deleted ? " del" : "") }, m.content || "(no text)"));
+    for (const old of m.previous) item.append(el("div", { class: "hist-old" }, "↳ " + old));
+    box.append(item);
+  }
+}
+let histTimer;
+$("hist-q").addEventListener("input", () => { clearTimeout(histTimer); histTimer = setTimeout(searchHistory, 250); });
 // Changes made from the tray menu or with !cinder show up here too.
 document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
-load();
+load().then(searchHistory);
 </script>
 </body>
 </html>

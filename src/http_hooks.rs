@@ -15,7 +15,9 @@ use hyper::body::{Frame, Incoming};
 use tracing::{debug, info, warn};
 
 use crate::cdn_cache::{self, AttachmentKey};
-use crate::plugins::{commands, discord_app, message_logger, mutual_groups, outgoing, received, silent_typing};
+use crate::plugins::{
+    commands, discord_app, external, message_logger, mutual_groups, outgoing, received, silent_typing,
+};
 use crate::state::App;
 use crate::util::{percent_decode, snowflake};
 
@@ -66,6 +68,8 @@ pub enum Route {
     Telemetry,
     /// Nitro offers and Quests.
     Promotions,
+    /// A USRBG banner cinder put in a profile (the user's id).
+    UsrbgBanner(u64),
     Attachment(AttachmentKey),
     Other,
 }
@@ -128,6 +132,9 @@ impl Route {
         if is_cdn_host(host) && method == Method::GET && discord_app::is_icon_path(path) {
             return Route::AppIcon;
         }
+        if let Some(user) = external::usrbg_path(path).filter(|_| is_cdn_host(host)) {
+            return Route::UsrbgBanner(user);
+        }
         if is_cdn_host(host) && method == Method::GET {
             if let Some(key) = AttachmentKey::from_request(host, path, query) {
                 return Route::Attachment(key);
@@ -146,7 +153,9 @@ impl Route {
                     || cfg.mods.reveal_spoilers
                     || cfg.mods.show_likely_spam
             }
-            Route::Profile { .. } => cfg.mutual_groups.enabled || received::changes_profiles(app),
+            Route::Profile { .. } => {
+                cfg.mutual_groups.enabled || received::changes_profiles(app) || external::changes_profiles(app)
+            }
             Route::CommandIndex | Route::PublicApplications => true,
             Route::Promotions => cfg.mods.block_promotions,
             _ => false,
@@ -214,6 +223,18 @@ pub async fn handle(req: Request<Incoming>, host: String, app: Arc<App>) -> Resu
             .header(header::CONTENT_LENGTH, png.len())
             .header(header::CACHE_CONTROL, "public, max-age=86400")
             .body(full(png))?);
+    }
+
+    if let Route::UsrbgBanner(user) = route {
+        return Ok(match external::usrbg_picture(user).await {
+            Ok((ct, bytes)) => Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, ct)
+                .header(header::CONTENT_LENGTH, bytes.len())
+                .header(header::CACHE_CONTROL, "public, max-age=86400")
+                .body(full(bytes))?,
+            Err(_) => Response::builder().status(StatusCode::NOT_FOUND).body(empty())?,
+        });
     }
 
     if let Route::Telemetry = route {
@@ -346,7 +367,12 @@ pub async fn handle(req: Request<Incoming>, host: String, app: Arc<App>) -> Resu
                 None
             });
             let bytes = patched.map(Bytes::from).unwrap_or(bytes);
-            let patched = received::patch_profile(&app, *user_id, &bytes);
+            let bytes = received::patch_profile(&app, *user_id, &bytes).map(Bytes::from).unwrap_or(bytes);
+            let patched = if external::changes_profiles(&app) {
+                external::patch_profile(&app, *user_id, &bytes).await
+            } else {
+                None
+            };
             bytes_response(status, &headers, patched.map(Bytes::from).unwrap_or(bytes))
         }
         Route::Attachment(key) if app.attachments.enabled() => {

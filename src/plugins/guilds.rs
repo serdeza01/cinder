@@ -140,6 +140,11 @@ pub fn guild_name(app: &App, guild: u64) -> Option<String> {
     app.session.lock().unwrap().guilds.by_id.get(&guild).map(|g| g.name.clone()).filter(|n| !n.is_empty())
 }
 
+/// The server of a channel, if cinder knows it.
+pub fn guild_id(app: &App, channel: u64) -> Option<u64> {
+    app.session.lock().unwrap().guilds.channel_guild.get(&channel).copied()
+}
+
 pub fn has_nitro(app: &App) -> bool {
     app.session.lock().unwrap().guilds.premium_type > 0
 }

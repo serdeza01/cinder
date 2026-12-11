@@ -84,6 +84,7 @@ async fn route(req: Request<Incoming>, app: &Arc<App>) -> Result<Response<Body>>
         return Ok(text(StatusCode::FORBIDDEN, "forbidden"));
     }
     let method = req.method().clone();
+    let query = req.uri().query().map(str::to_string);
     match (method, path.as_str()) {
         (Method::GET, "api/settings") => json_response(&state(app)?),
         (Method::PUT, "api/settings") => {
@@ -128,6 +129,11 @@ async fn route(req: Request<Incoming>, app: &Arc<App>) -> Result<Response<Body>>
             info!("{} {} (settings page)", m.id(), if on { "on" } else { "off" });
             json_response(&state(app)?)
         }
+        (Method::GET, "api/history") => {
+            let params = crate::util::query_params(query.as_deref());
+            let q = params.get("q").map(|v| crate::util::percent_decode(&v.replace('+', " "))).unwrap_or_default();
+            json_response(&history(app, q.trim())?)
+        }
         (Method::POST, "api/forget-all") => {
             let n = commands::forget_all(app, None)?;
             json_response(&json!({ "forgotten": n }))
@@ -161,6 +167,38 @@ async fn route(req: Request<Incoming>, app: &Arc<App>) -> Result<Response<Body>>
         }
         _ => Ok(text(StatusCode::NOT_FOUND, "not found")),
     }
+}
+
+/// Deleted and edited messages kept by cinder, newest first (searchable).
+fn history(app: &App, query: &str) -> Result<Value> {
+    let found = app.store.search(query, 100)?;
+    let items: Vec<Value> = found
+        .into_iter()
+        .map(|(m, edited)| {
+            let author = &m.json["author"];
+            let place = crate::plugins::guilds::describe_channel(app, m.channel_id)
+                .map(|(c, g)| format!("#{c} · {g}"))
+                .or_else(|| {
+                    let s = app.session.lock().unwrap();
+                    s.group_dms.get(&m.channel_id).map(|g| g.name.clone().unwrap_or_else(|| "Group".into()))
+                })
+                .unwrap_or_else(|| "Direct message".into());
+            let versions = app.store.history(m.id).unwrap_or_default();
+            json!({
+                "id": m.id.to_string(),
+                "channel_id": m.channel_id.to_string(),
+                "guild_id": crate::plugins::guilds::guild_id(app, m.channel_id).map(|g| g.to_string()),
+                "place": place,
+                "author": author["global_name"].as_str().or_else(|| author["username"].as_str()).unwrap_or("?"),
+                "content": m.content,
+                "previous": versions,
+                "deleted": m.deleted,
+                "edited": edited,
+                "time": ((m.id >> 22) + 1_420_070_400_000) / 1000,
+            })
+        })
+        .collect();
+    Ok(json!({ "items": items }))
 }
 
 /// What the page shows.

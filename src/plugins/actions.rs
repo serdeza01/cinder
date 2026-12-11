@@ -45,6 +45,25 @@ pub struct State {
     my_voice: Option<u64>,
 }
 
+impl State {
+    /// Your roles in a server.
+    pub fn my_roles_in(&self, guild: u64) -> Vec<u64> {
+        self.my_roles.get(&guild).cloned().unwrap_or_default()
+    }
+
+    /// Server-wide permissions of these roles (with @everyone's).
+    pub fn base_permissions(&self, guild: u64, roles: &[u64]) -> u64 {
+        let Some(known) = self.roles.get(&guild) else { return 0 };
+        let everyone = known.get(&guild).map(|r| r.permissions).unwrap_or(0);
+        roles.iter().filter_map(|r| known.get(r)).fold(everyone, |p, r| p | r.permissions)
+    }
+
+    #[cfg(test)]
+    pub fn set_roles_for_tests(&mut self, guild: u64, everyone: u64) {
+        self.roles.entry(guild).or_default().insert(guild, Role { name: "@everyone".into(), permissions: everyone });
+    }
+}
+
 #[derive(Deserialize)]
 struct Ready {
     d: ReadyData,

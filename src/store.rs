@@ -199,6 +199,24 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// Deleted or edited messages whose text (or a previous version) contains
+    /// `query`, newest first.
+    pub fn search(&self, query: &str, limit: usize) -> Result<Vec<(Stored, bool)>> {
+        let conn = self.conn.lock().unwrap();
+        let pattern = format!("%{}%", query.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
+        let mut stmt = conn.prepare_cached(
+            "SELECT m.id, m.channel_id, m.content, m.json, m.deleted_at,
+                    EXISTS (SELECT 1 FROM edits e WHERE e.message_id = m.id)
+             FROM messages m
+             WHERE (m.deleted_at IS NOT NULL OR m.id IN (SELECT message_id FROM edits))
+               AND (?1 = '%%' OR m.content LIKE ?1 ESCAPE '\\'
+                    OR m.id IN (SELECT message_id FROM edits WHERE content LIKE ?1 ESCAPE '\\'))
+             ORDER BY m.id DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![pattern, limit as i64], |r| Ok((row_to_stored(r)?, r.get::<_, bool>(5)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// Forgets a message and its previous versions. Returns what it was.
     pub fn forget(&self, id: u64) -> Result<Option<(Stored, bool)>> {
         let conn = self.conn.lock().unwrap();
