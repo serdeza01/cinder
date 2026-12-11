@@ -1,5 +1,10 @@
 # cinder
 
+[![CI](https://github.com/serdeza01/cinder/actions/workflows/ci.yml/badge.svg)](https://github.com/serdeza01/cinder/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/serdeza01/cinder)](https://github.com/serdeza01/cinder/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/serdeza01/cinder/total)](https://github.com/serdeza01/cinder/releases)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+
 Mods for **Discord Phoenix**, Discord's new native client written in Rust. Think Vencord, but for Phoenix, and without injecting anything: Phoenix's binary is never touched.
 
 > ⚠️ Client mods are against Discord's Terms of Service. Use cinder at your own risk, on your own account.
@@ -121,7 +126,7 @@ cargo build --release
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md): every change goes through a branch, a pull request with CI, and is listed in the [CHANGELOG](CHANGELOG.md).
+Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for the rules (short and strict: every change goes through a reviewed pull request with green CI) and the [CHANGELOG](CHANGELOG.md) for what changed. Found a security issue? See [SECURITY.md](SECURITY.md).
 
 ## Credits
 
@@ -129,3 +134,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md): every change goes through a branch, a pu
 - **Built 100% with [Claude Code](https://claude.com/claude-code)**: cinder was designed, written, tested and documented with Claude Code, Anthropic's AI coding agent, together with its maintainer.
 
 cinder is not affiliated with Discord Inc. or with Vencord.
+
+## License
+
+cinder is free software under the [Apache License 2.0](LICENSE): you can use, study, modify and share it, including in your own projects, as long as you keep the copyright and the [NOTICE](NOTICE) crediting its creator, [serdeza](https://github.com/serdeza01), and say what you changed.

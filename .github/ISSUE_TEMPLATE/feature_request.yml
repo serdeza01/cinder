@@ -1,0 +1,25 @@
+name: Feature request
+description: Suggest a new mod or an improvement.
+labels: ["enhancement", "triage"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What would you like to do?
+      description: The problem or the use case, before the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: How could cinder do it?
+      description: If a Vencord plugin already does it, name it.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched the existing issues and discussions.
+          required: true
+        - label: The feature only changes what I see on my own client (cinder does not automate actions on Discord's servers).
+          required: true

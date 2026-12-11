@@ -1,0 +1,82 @@
+name: Bug report
+description: Something does not work as it should.
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug!
+        **Never paste tokens, message contents or screenshots showing other people's messages without blurring them.**
+  - type: input
+    id: cinder-version
+    attributes:
+      label: cinder version
+      description: Shown at the top of the cinder menu (tray icon or menu bar).
+      placeholder: "0.3.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows 11
+        - Windows 10
+        - macOS
+    validations:
+      required: true
+  - type: dropdown
+    id: channel
+    attributes:
+      label: Discord channel
+      options:
+        - Stable
+        - PTB
+        - Canary
+    validations:
+      required: true
+  - type: input
+    id: phoenix-version
+    attributes:
+      label: Discord Phoenix version
+      description: The `phoenix-x.y.z` folder name, or Settings → About in Discord.
+      placeholder: "2.0.101321"
+  - type: dropdown
+    id: mod
+    attributes:
+      label: Mod concerned
+      options:
+        - Message logger (edited and deleted messages)
+        - Deleted images and files
+        - Silent typing
+        - Typing indicator in the DM list
+        - Device indicators
+        - Mutual groups
+        - Install, uninstall or start-up
+        - Tray / menu bar icon or settings
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. …
+        2. …
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: |
+        The end of `%APPDATA%\cinder\cinder.log` (Windows) or `~/Library/Application Support/cinder/cinder.log` (macOS).
+        cinder never logs message contents or tokens, but please check before pasting.
+      render: text
