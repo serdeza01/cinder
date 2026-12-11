@@ -41,6 +41,8 @@ pub struct Session {
     pub users_full: HashMap<u64, Value>,
     /// Who is typing where: private channel → (user → expected end).
     pub typing: HashMap<u64, HashMap<u64, Instant>>,
+    /// The other person of each 1:1 DM (channel → user).
+    pub dm_recipients: HashMap<u64, u64>,
 }
 
 /// Event to send to Phoenix on the gateway (type, data).

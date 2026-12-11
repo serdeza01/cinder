@@ -8,6 +8,8 @@ All notable changes to cinder are listed here. The format follows [Keep a Change
 - CI on every pull request: format check, clippy (warnings as errors), tests and release build.
 - `CONTRIBUTING.md`, pull request template and this changelog.
 - Credits to Vencord, and how cinder was built (with Claude Code), in the README.
+- Mutual groups: groups beyond the first 10 are listed in a spoiler you click to show.
+- `!cinder groups` (in a DM) or `!cinder groups @someone` lists every group DM you share with that person.
 
 ### Changed
 - Deleted messages are shown in red text again by default (`deleted_style = "ansi"`). The card with a red bar is still available with `deleted_style = "embed"`.
