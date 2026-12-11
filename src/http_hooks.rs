@@ -15,7 +15,7 @@ use hyper::body::{Frame, Incoming};
 use tracing::{debug, info, warn};
 
 use crate::cdn_cache::{self, AttachmentKey};
-use crate::plugins::{commands, discord_app, message_logger, mutual_groups, outgoing, silent_typing};
+use crate::plugins::{commands, discord_app, message_logger, mutual_groups, outgoing, received, silent_typing};
 use crate::state::App;
 use crate::util::{percent_decode, snowflake};
 
@@ -134,8 +134,13 @@ impl Route {
     fn rewrites_json(&self, app: &App) -> bool {
         let cfg = app.cfg();
         match self {
-            Route::MessageList { .. } => cfg.message_logger.enabled,
-            Route::Profile { .. } => cfg.mutual_groups.enabled,
+            Route::MessageList { .. } => {
+                cfg.message_logger.enabled
+                    || cfg.mods.no_blocked_messages
+                    || cfg.mods.reveal_spoilers
+                    || cfg.mods.show_likely_spam
+            }
+            Route::Profile { .. } => cfg.mutual_groups.enabled || received::changes_profiles(app),
             Route::CommandIndex | Route::PublicApplications => true,
             _ => false,
         }
@@ -168,6 +173,7 @@ pub async fn handle(req: Request<Incoming>, host: String, app: Arc<App>) -> Resu
     if is_api_host(&host) {
         mutual_groups::maybe_refresh_private_channels(&app, &parts.headers);
         app.api_auth.remember(&host, &parts.headers);
+        note_own_action(&app, &parts.method, &path);
     }
 
     if let Route::Typing { channel_id } = route {
@@ -297,6 +303,8 @@ pub async fn handle(req: Request<Incoming>, host: String, app: Arc<App>) -> Resu
                     warn!("message logger (history): {e:#}");
                     None
                 });
+            let bytes = patched.map(Bytes::from).unwrap_or(bytes);
+            let patched = received::patch_message_list(&app, &bytes);
             bytes_response(status, &headers, patched.map(Bytes::from).unwrap_or(bytes))
         }
         Route::CommandIndex if status.is_success() && !is_encoded(upstream.headers()) => {
@@ -318,6 +326,8 @@ pub async fn handle(req: Request<Incoming>, host: String, app: Arc<App>) -> Resu
                 warn!("mutual groups: {e:#}");
                 None
             });
+            let bytes = patched.map(Bytes::from).unwrap_or(bytes);
+            let patched = received::patch_profile(&app, *user_id, &bytes);
             bytes_response(status, &headers, patched.map(Bytes::from).unwrap_or(bytes))
         }
         Route::Attachment(key) if app.attachments.enabled() => {
@@ -414,6 +424,25 @@ fn run_command(app: &Arc<App>, channel_id: u64, headers: &HeaderMap, body: &Byte
             .header(header::CONTENT_LENGTH, bytes.len())
             .body(full(bytes))?,
     ))
+}
+
+/// Leaving a server or a group, or removing a friend, yourself: its event is
+/// not notified as if someone else did it.
+fn note_own_action(app: &App, method: &Method, path: &str) {
+    if method != Method::DELETE {
+        return;
+    }
+    let Some(rest) = strip_api_prefix(path) else { return };
+    let segs: Vec<&str> = rest.trim_matches('/').split('/').collect();
+    let (kind, id) = match segs.as_slice() {
+        ["users", "@me", "relationships", id] => ("friend", id),
+        ["users", "@me", "guilds", id] => ("guild", id),
+        ["channels", id] => ("group", id),
+        _ => return,
+    };
+    if let Ok(id) = id.parse() {
+        received::note_own_action(app, kind, id);
+    }
 }
 
 fn is_encoded(headers: &HeaderMap) -> bool {

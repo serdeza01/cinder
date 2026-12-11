@@ -9,6 +9,7 @@ pub mod message_logger;
 pub mod mutual_groups;
 pub mod outgoing;
 pub mod presence;
+pub mod received;
 pub mod silent_typing;
 pub mod typing;
 
@@ -83,6 +84,7 @@ fn process(app: &Arc<App>, t: &str, raw: &[u8]) -> Result<Option<Vec<Vec<u8>>>> 
         "READY" => {
             mutual_groups::on_ready(app, raw)?;
             guilds::on_ready(app, raw)?;
+            received::on_ready(app, raw)?;
             return outgoing::patch_ready(app, raw);
         }
         "MESSAGE_CREATE"
@@ -105,7 +107,10 @@ fn process(app: &Arc<App>, t: &str, raw: &[u8]) -> Result<Option<Vec<Vec<u8>>>> 
         | "GUILD_EMOJIS_UPDATE"
         | "GUILD_STICKERS_UPDATE"
         | "THREAD_CREATE"
-        | "SESSIONS_REPLACE" => {}
+        | "SESSIONS_REPLACE"
+        | "RELATIONSHIP_ADD"
+        | "RELATIONSHIP_REMOVE"
+        | "VOICE_STATE_UPDATE" => {}
         // Only read to log its shape.
         "DELETED_ENTITY_IDS" if app.verbose => {}
         _ => return Ok(None),
@@ -128,15 +133,26 @@ fn dispatch(app: &Arc<App>, t: &str, v: &mut Value) -> Result<Action> {
     match t {
         "MESSAGE_CREATE" => {
             guilds::on_event(app, t, d);
+            if received::should_drop(app, d) {
+                return Ok(Action::Replace(Vec::new()));
+            }
+            let adjusted = received::adjust_message(app, d);
             typing::on_message_create(app, d);
+            received::observe_message(app, d);
             // Logged as is first, decorated afterwards.
             message_logger::on_create(app, d)?;
-            Ok(if presence::decorate_message_author(app, d) { Action::Modified } else { Action::Pass })
+            let decorated = presence::decorate_message_author(app, d);
+            received::enrich_later(app, d);
+            Ok(if adjusted || decorated { Action::Modified } else { Action::Pass })
         }
         "MESSAGE_UPDATE" => {
+            if received::should_drop(app, d) {
+                return Ok(Action::Replace(Vec::new()));
+            }
+            let adjusted = received::adjust_message(app, d);
             let content = message_logger::on_update(app, d)?;
             let author = presence::decorate_message_author(app, d);
-            Ok(if content || author { Action::Modified } else { Action::Pass })
+            Ok(if adjusted || content || author { Action::Modified } else { Action::Pass })
         }
         "MESSAGE_DELETE" => Ok(match message_logger::on_delete(app, d)? {
             Some(msg) => Action::Replace(vec![dispatch_event("MESSAGE_UPDATE", &seq, msg)]),
@@ -160,6 +176,10 @@ fn dispatch(app: &Arc<App>, t: &str, v: &mut Value) -> Result<Action> {
             Ok(Action::Pass)
         }
         "PRESENCE_UPDATE" | "READY_SUPPLEMENTAL" | "GUILD_MEMBER_LIST_UPDATE" | "GUILD_MEMBERS_CHUNK" => {
+            if t == "PRESENCE_UPDATE" {
+                // Names before they get decorated.
+                received::on_event(app, t, d);
+            }
             let changed = presence::decorate_all(app, d) > 0;
             if t == "READY_SUPPLEMENTAL" {
                 // Presences are known: send the names with their icons.
@@ -178,6 +198,7 @@ fn dispatch(app: &Arc<App>, t: &str, v: &mut Value) -> Result<Action> {
                 }
             }
             app.session.lock().unwrap().own_activities = activities;
+            received::on_event(app, t, d);
             Ok(Action::Pass)
         }
         "GUILD_CREATE"
@@ -186,10 +207,16 @@ fn dispatch(app: &Arc<App>, t: &str, v: &mut Value) -> Result<Action> {
         | "GUILD_EMOJIS_UPDATE"
         | "GUILD_STICKERS_UPDATE"
         | "THREAD_CREATE" => {
+            received::on_event(app, t, d);
             guilds::on_event(app, t, d);
             Ok(Action::Pass)
         }
+        "RELATIONSHIP_ADD" | "RELATIONSHIP_REMOVE" | "VOICE_STATE_UPDATE" => {
+            received::on_event(app, t, d);
+            Ok(Action::Pass)
+        }
         _ => {
+            received::on_event(app, t, d);
             guilds::on_event(app, t, d);
             mutual_groups::on_channel_event(app, t, d);
             Ok(Action::Pass)

@@ -92,6 +92,8 @@ pub struct Config {
     pub timestamps: TimestampsConfig,
     pub tags: TagsConfig,
     pub fake_nitro: FakeNitroConfig,
+    pub local_names: LocalNamesConfig,
+    pub keywords: KeywordsConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -425,6 +427,40 @@ pub struct ModsConfig {
     pub tags: bool,
     /// Emojis and stickers you cannot use are sent as images ([fake_nitro]).
     pub fake_nitro: bool,
+    /// Notification when a friend removes you, or you are removed from a group or a server.
+    pub relationship_notifier: bool,
+    /// Notification when your account logs in on a new device.
+    pub new_session_alerts: bool,
+    /// Messages of people you blocked disappear completely.
+    pub no_blocked_messages: bool,
+    /// Shows messages Discord hides as coming from likely spammers.
+    pub show_likely_spam: bool,
+    /// Names show the username too: "Nick (username)".
+    pub show_usernames: bool,
+    /// 👑 after the name of the server owner.
+    pub owner_crown: bool,
+    /// ⏳ and the time left after the name of people in timeout.
+    pub timeout_duration: bool,
+    /// Spoilers are shown right away.
+    pub reveal_spoilers: bool,
+    /// Removes the Nitro colors of other people's profiles.
+    pub no_profile_themes: bool,
+    /// Your own nicknames for people ([local_names]).
+    pub local_nicknames: bool,
+    /// Shows the profile colors hidden in bios by Vencord's FakeProfileThemes.
+    pub fake_profile_themes: bool,
+    /// A link to a message shows a preview of it.
+    pub message_link_embeds: bool,
+    /// Loads replied messages and mentioned users Phoenix could not show.
+    pub fix_missing: bool,
+    /// Profiles show the voice channel the person is in.
+    pub voice_in_profile: bool,
+    /// Notification when a message contains one of your keywords ([keywords]).
+    pub keyword_alerts: bool,
+    /// Profiles show the names someone used before.
+    pub name_history: bool,
+    /// Notification when someone mentions you and deletes the message.
+    pub ghost_ping_alerts: bool,
 }
 
 impl Default for ModsConfig {
@@ -437,8 +473,39 @@ impl Default for ModsConfig {
             anonymise_files: false,
             tags: true,
             fake_nitro: false,
+            relationship_notifier: true,
+            new_session_alerts: true,
+            no_blocked_messages: false,
+            show_likely_spam: false,
+            show_usernames: false,
+            owner_crown: false,
+            timeout_duration: true,
+            reveal_spoilers: false,
+            no_profile_themes: false,
+            local_nicknames: true,
+            fake_profile_themes: true,
+            message_link_embeds: true,
+            fix_missing: true,
+            voice_in_profile: true,
+            keyword_alerts: false,
+            name_history: true,
+            ghost_ping_alerts: true,
         }
     }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LocalNamesConfig {
+    /// One per line: `user id: nickname`.
+    pub names: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KeywordsConfig {
+    /// Words that trigger a notification (case does not matter).
+    pub words: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

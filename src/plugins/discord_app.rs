@@ -49,6 +49,8 @@ const DANGER: u64 = 4;
 
 /// Right-click a message → Apps.
 pub const FORGET_MESSAGE: &str = "Forget its history";
+/// Right-click a user → Apps.
+pub const SET_NICKNAME: &str = "Set my nickname for them";
 
 /// The app as listed with the commands.
 fn application() -> Value {
@@ -110,6 +112,7 @@ fn commands() -> &'static [Value] {
                 ]),
             ),
             (MESSAGE_COMMAND, FORGET_MESSAGE, "", json!([])),
+            (USER_COMMAND, SET_NICKNAME, "", json!([])),
         ];
         defs.into_iter()
             .enumerate()
@@ -222,6 +225,8 @@ enum Reply {
     Message(View),
     /// The message with the clicked button changes.
     Update(View),
+    /// A window with text fields.
+    Modal { custom_id: String, title: String, components: Vec<Value> },
 }
 
 /// Answers an interaction with cinder's app, as Discord would: the
@@ -248,6 +253,21 @@ pub fn handle(app: &Arc<App>, payload: Value) {
                 }
                 None => warn!("cinder app: a button without its message"),
             },
+            Reply::Modal { custom_id, title, components } => {
+                let mut modal = json!({
+                    "id": id,
+                    "nonce": nonce,
+                    "channel_id": channel_id.to_string(),
+                    "application": application(),
+                    "custom_id": custom_id,
+                    "title": title,
+                    "components": components,
+                });
+                if let Some(guild) = payload["guild_id"].as_str() {
+                    modal["guild_id"] = json!(guild);
+                }
+                app.inject("INTERACTION_MODAL_CREATE", modal);
+            }
         }
         app.inject("INTERACTION_SUCCESS", json!({ "id": id, "nonce": nonce }));
     });
@@ -494,13 +514,73 @@ async fn respond(app: &Arc<App>, payload: &Value) -> Reply {
                     other => Reply::Message(View::text(format!("Unknown action: {other}"))),
                 }
             }
-            USER_COMMAND => Reply::Message(View::text("Nothing to do here yet.")),
+            USER_COMMAND => {
+                let target = snowflake(&data["target_id"]).unwrap_or_default();
+                match data["name"].as_str().unwrap_or_default() {
+                    SET_NICKNAME => {
+                        let user = &data["resolved"]["users"][target.to_string()];
+                        let name = user["global_name"].as_str().or_else(|| user["username"].as_str()).unwrap_or("them");
+                        let current = crate::plugins::presence::local_nickname(&app.cfg(), target).unwrap_or_default();
+                        Reply::Modal {
+                            custom_id: format!("cinder:nick:{target}"),
+                            title: crate::util::one_line(&format!("My nickname for {name}"), 40),
+                            components: vec![row(vec![json!({
+                                "type": 4,
+                                "custom_id": "nickname",
+                                "label": "Nickname (empty to remove it)",
+                                "style": 1,
+                                "min_length": 0,
+                                "max_length": 32,
+                                "required": false,
+                                "value": current,
+                                "placeholder": "Only you will see it",
+                            })])],
+                        }
+                    }
+                    other => Reply::Message(View::text(format!("Unknown action: {other}"))),
+                }
+            }
             _ => Reply::Message(home(app, None)),
         },
         MESSAGE_COMPONENT => component(app, payload, channel_id),
-        MODAL_SUBMIT => Reply::Message(View::text("Saved.")),
+        MODAL_SUBMIT => modal_submit(app, data),
         _ => Reply::Message(home(app, None)),
     }
+}
+
+/// A window was filled in.
+fn modal_submit(app: &Arc<App>, data: &Value) -> Reply {
+    let custom_id = data["custom_id"].as_str().unwrap_or_default();
+    let value = |field: &str| {
+        data["components"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|r| r["components"].as_array().into_iter().flatten())
+            .find(|c| c["custom_id"] == field)
+            .and_then(|c| c["value"].as_str())
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    };
+    if let Some(user) = custom_id.strip_prefix("cinder:nick:").and_then(|u| u.parse::<u64>().ok()) {
+        let nickname = value("nickname").replace(':', " ");
+        settings::update(app, |c| {
+            c.local_names
+                .names
+                .retain(|line| line.split_once(':').and_then(|(id, _)| id.trim().parse::<u64>().ok()) != Some(user));
+            if !nickname.is_empty() {
+                c.local_names.names.push(format!("{user}: {nickname}"));
+                c.mods.local_nicknames = true;
+            }
+        });
+        return Reply::Message(View::text(if nickname.is_empty() {
+            "✅ Your nickname for them is removed.".to_string()
+        } else {
+            format!("✅ You now see them as **{nickname}**. Only you see it.")
+        }));
+    }
+    Reply::Message(View::text("Saved."))
 }
 
 /// A button or a menu of the panel was used.

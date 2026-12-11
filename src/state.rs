@@ -47,6 +47,8 @@ pub struct Session {
     pub guilds: crate::plugins::guilds::Guilds,
     /// What you are doing (games, Spotify…), from SESSIONS_REPLACE.
     pub own_activities: Vec<Value>,
+    /// Friends, blocked people, voice channels, sessions (received mods).
+    pub received: crate::plugins::received::State,
 }
 
 /// Event to send to Phoenix on the gateway (type, data).

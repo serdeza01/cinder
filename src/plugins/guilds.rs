@@ -25,6 +25,8 @@ pub struct Guilds {
     pub by_id: HashMap<u64, Guild>,
     /// Channel (and thread) → server.
     pub channel_guild: HashMap<u64, u64>,
+    /// Channel names (servers).
+    pub channel_names: HashMap<u64, String>,
     /// Your real Nitro level (0 = none), whatever Phoenix is told.
     pub premium_type: u64,
 }
@@ -64,8 +66,14 @@ fn load_guild(g: &mut Guilds, v: &Value) {
     if v["stickers"].is_array() {
         guild.stickers = ids(&v["stickers"]).collect();
     }
-    for channel in ids(&v["channels"]).chain(ids(&v["threads"])) {
-        g.channel_guild.insert(channel, id);
+    for list in [&v["channels"], &v["threads"]] {
+        for channel in list.as_array().into_iter().flatten() {
+            let Some(channel_id) = snowflake(&channel["id"]) else { continue };
+            g.channel_guild.insert(channel_id, id);
+            if let Some(name) = channel["name"].as_str() {
+                g.channel_names.insert(channel_id, name.to_string());
+            }
+        }
     }
 }
 
@@ -103,9 +111,12 @@ pub fn on_event(app: &App, t: &str, d: &Value) {
                 g.by_id.entry(id).or_default().stickers = ids(&d["stickers"]).collect();
             }
         }
-        "CHANNEL_CREATE" | "THREAD_CREATE" => {
+        "CHANNEL_CREATE" | "CHANNEL_UPDATE" | "THREAD_CREATE" => {
             if let (Some(channel), Some(guild)) = (snowflake(&d["id"]), guild_id) {
                 g.channel_guild.insert(channel, guild);
+                if let Some(name) = d["name"].as_str() {
+                    g.channel_names.insert(channel, name.to_string());
+                }
             }
         }
         "MESSAGE_CREATE" => {
@@ -115,6 +126,18 @@ pub fn on_event(app: &App, t: &str, d: &Value) {
         }
         _ => {}
     }
+}
+
+/// "general (My server)", or None if unknown.
+pub fn describe_channel(app: &App, channel: u64) -> Option<(String, String)> {
+    let s = app.session.lock().unwrap();
+    let name = s.guilds.channel_names.get(&channel)?.clone();
+    let guild = s.guilds.channel_guild.get(&channel).and_then(|g| s.guilds.by_id.get(g)).map(|g| g.name.clone());
+    Some((name, guild.unwrap_or_default()))
+}
+
+pub fn guild_name(app: &App, guild: u64) -> Option<String> {
+    app.session.lock().unwrap().guilds.by_id.get(&guild).map(|g| g.name.clone()).filter(|n| !n.is_empty())
 }
 
 pub fn has_nitro(app: &App) -> bool {
@@ -135,10 +158,6 @@ mod tests {
 
     fn guild_of(app: &App, channel: u64) -> Option<u64> {
         app.session.lock().unwrap().guilds.channel_guild.get(&channel).copied()
-    }
-
-    fn guild_name(app: &App, guild: u64) -> Option<String> {
-        app.session.lock().unwrap().guilds.by_id.get(&guild).map(|g| g.name.clone())
     }
 
     #[test]

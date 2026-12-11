@@ -32,6 +32,12 @@ CREATE INDEX IF NOT EXISTS edits_message ON edits(message_id, seq);
 CREATE TABLE IF NOT EXISTS renamed_groups (
     channel_id  INTEGER PRIMARY KEY
 );
+CREATE TABLE IF NOT EXISTS names (
+    user_id     INTEGER NOT NULL,
+    name        TEXT    NOT NULL,
+    first_seen  INTEGER NOT NULL,
+    PRIMARY KEY (user_id, name)
+);
 "#;
 
 #[derive(Debug, Clone)]
@@ -214,6 +220,25 @@ impl Store {
             |r| r.get(0),
         )?;
         Ok((deleted as u64, edited as u64))
+    }
+
+    /// Remembers a name someone uses (username or display name). Returns
+    /// `true` when it is new for them.
+    pub fn record_name(&self, user_id: u64, name: &str) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let added = conn.execute(
+            "INSERT OR IGNORE INTO names (user_id, name, first_seen) VALUES (?1, ?2, ?3)",
+            params![user_id as i64, name, now_secs()],
+        )?;
+        Ok(added > 0)
+    }
+
+    /// Names someone used, oldest first.
+    pub fn names(&self, user_id: u64) -> Result<Vec<String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare_cached("SELECT name FROM names WHERE user_id = ?1 ORDER BY first_seen, rowid")?;
+        let rows = stmt.query_map(params![user_id as i64], |r| r.get::<_, String>(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Group DMs whose name shown in Phoenix was changed (typing) and not yet

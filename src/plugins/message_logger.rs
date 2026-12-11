@@ -159,6 +159,14 @@ fn keep_deleted(app: &App, id: u64, event: &Value) -> Result<Option<Value>> {
     let ghost = cfg.flag_ghost_pings && pings(&stored.json, app.self_id());
     if ghost {
         info!("👻 ghost ping kept (channel {})", stored.channel_id);
+        if app.cfg().mods.ghost_ping_alerts {
+            let author = &stored.json["author"];
+            let who = author["global_name"].as_str().or_else(|| author["username"].as_str()).unwrap_or("Someone");
+            app.notify(
+                "👻 Ghost ping",
+                &format!("{who} mentioned you, then deleted the message. It stays visible in red."),
+            );
+        }
     }
     let mut msg = deleted_view(&stored, &history, cfg, ghost);
     if msg.get("channel_id").is_none() {

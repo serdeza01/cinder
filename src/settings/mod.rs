@@ -18,7 +18,13 @@ pub fn update(app: &App, change: impl FnOnce(&mut Config)) {
     let new = app.cfg();
     app.attachments.set_config(new.attachments.clone());
     let (a, b) = (&old.platform_indicators, &new.platform_indicators);
-    if a.enabled != b.enabled || a.style != b.style {
+    let (m, n) = (&old.mods, &new.mods);
+    let names_changed = m.show_usernames != n.show_usernames
+        || m.owner_crown != n.owner_crown
+        || m.timeout_duration != n.timeout_duration
+        || m.local_nicknames != n.local_nicknames
+        || old.local_names.names != new.local_names.names;
+    if a.enabled != b.enabled || a.style != b.style || names_changed {
         // Names carry the icons: send them again with or without.
         presence::refresh_names(app);
     }
