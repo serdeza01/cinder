@@ -93,6 +93,8 @@ jobs:
           (cd dist && sha256sum cinder.exe cinder-macos.tar.gz > SHA256SUMS.txt)
       - uses: softprops/action-gh-release@v3
         with:
+          # Versions like 1.2.3-beta.1 are pre-releases: only beta testers get them.
+          prerelease: ${{ contains(github.ref_name, '-') }}
           files: |
             dist/cinder.exe
             dist/cinder-macos.tar.gz

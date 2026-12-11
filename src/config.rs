@@ -109,11 +109,14 @@ pub struct GeneralConfig {
     /// If Discord Phoenix is started without cinder (link, update, old
     /// shortcut…), restart it through cinder.
     pub auto_attach: bool,
+    /// After installing or updating cinder, a short message from its app in
+    /// the first chat you open: what's new and how to open the menu.
+    pub welcome_messages: bool,
 }
 
 impl Default for GeneralConfig {
     fn default() -> Self {
-        Self { auto_attach: true }
+        Self { auto_attach: true, welcome_messages: true }
     }
 }
 
@@ -407,11 +410,13 @@ pub struct UpdatesConfig {
     /// Windows: download new versions in the background and install them
     /// when Discord is closed or when cinder starts.
     pub auto_install: bool,
+    /// Also get pre-releases (betas), to try new versions before everyone.
+    pub beta: bool,
 }
 
 impl Default for UpdatesConfig {
     fn default() -> Self {
-        Self { check: true, auto_install: true }
+        Self { check: true, auto_install: true, beta: false }
     }
 }
 
@@ -752,8 +757,23 @@ impl Config {
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
-        let text = format!("{HEADER}{}", self.to_toml()?);
-        std::fs::write(path, text).with_context(|| format!("writing {}", path.display()))
+        std::fs::write(path, self.file_text()?).with_context(|| format!("writing {}", path.display()))
+    }
+
+    /// The config file's text: a short header, then every setting.
+    pub fn file_text(&self) -> Result<String> {
+        Ok(format!("{HEADER}{}", self.to_toml()?))
+    }
+
+    /// Reads settings exported from cinder (or its config file). Refuses other
+    /// TOML files, which would otherwise read as "every setting by default".
+    pub fn from_exported(text: &str) -> Result<Self> {
+        let table: toml::Table = toml::from_str(text).context("this is not a TOML file")?;
+        const SECTIONS: [&str; 4] = ["mods", "message_logger", "proxy", "launcher"];
+        if !SECTIONS.iter().any(|s| table.contains_key(*s)) {
+            anyhow::bail!("this is not a cinder settings file");
+        }
+        Ok(toml::from_str(text)?)
     }
 
     pub fn to_toml(&self) -> Result<String> {
@@ -777,6 +797,17 @@ mod tests {
         assert_eq!(back.to_toml().unwrap(), cfg.to_toml().unwrap());
         assert_eq!(back.proxy.port, ReleaseChannel::Ptb.default_port());
         assert_eq!(back.local_names.names, cfg.local_names.names);
+    }
+
+    #[test]
+    fn exported_settings_import_back_and_other_files_are_refused() {
+        let mut cfg = Config::default();
+        cfg.tags.tags = vec!["brb: be right back".into()];
+        let back = Config::from_exported(&cfg.file_text().unwrap()).unwrap();
+        assert_eq!(back.tags.tags, cfg.tags.tags);
+        assert!(Config::from_exported("").is_err());
+        assert!(Config::from_exported("[package]\nname = \"x\"").is_err());
+        assert!(Config::from_exported("not = [toml").is_err());
     }
 
     #[test]

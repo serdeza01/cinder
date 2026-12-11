@@ -323,6 +323,10 @@ pub async fn handle(req: Request<Incoming>, host: String, app: Arc<App>) -> Resu
         }
     };
     let status = upstream.status();
+    if let (Route::MessageList { channel_id }, true) = (&route, status.is_success()) {
+        // A chat was opened: right after an install or an update, cinder says hello there.
+        discord_app::welcome_once(&app, *channel_id);
+    }
 
     match &route {
         _ if dump.is_some() && !is_encoded(upstream.headers()) => {

@@ -113,7 +113,7 @@ To install right away, use any of these:
 - the **Updates** section of the settings page;
 - `!cinder update` in Discord.
 
-`!cinder version` shows your version. Both the check and the automatic install can be turned off on the settings page. On macOS, cinder tells you about new versions and opens the release page.
+`!cinder version` shows your version. Both the check and the automatic install can be turned off on the settings page. **Get beta versions** (settings page) also brings pre-releases, to try new versions before everyone. On macOS, cinder tells you about new versions and opens the release page.
 
 Versions before 0.4.0 do not update themselves: download the new `cinder.exe` once and run it.
 
