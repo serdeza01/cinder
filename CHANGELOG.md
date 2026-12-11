@@ -14,6 +14,7 @@ All notable changes to cinder are listed here. The format follows [Keep a Change
 - **Backup**: export every setting to a file, and import it back (settings page).
 - **Beta versions**: turn on **Get beta versions** to also get pre-releases (`x.y.z-beta.n`).
 - **Per-server settings**: turn a mod off in one server, channel or DM only, from `/cinder menu` → **Turn mods off here only**, or on the settings page. Works for the 18 mods that act on chats (message logger, alerts, spoilers, previews, DeArrow, silent typing, sending mods).
+- **History on the settings page**: filter deleted or edited messages, load more than the first page, and export them as a readable page (HTML), a spreadsheet (CSV) or data (JSON).
 
 ### Fixed
 - Mods could crash on unexpected data from Discord (a field of another type than usual), found by the new tests: Fake Nitro's picker, Experiments, Show hidden channels, the status mods, Reveal spoilers and the mods that change sent messages.

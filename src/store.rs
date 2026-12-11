@@ -40,6 +40,23 @@ CREATE TABLE IF NOT EXISTS names (
 );
 "#;
 
+/// Which kept messages to list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    All,
+    Deleted,
+    Edited,
+}
+
+/// A search among the kept messages (see [`Store::find`]).
+pub struct Find<'a> {
+    pub query: &'a str,
+    pub kind: Kind,
+    /// Only messages older than this one (the next page).
+    pub before: Option<u64>,
+    pub limit: usize,
+}
+
 #[derive(Debug, Clone)]
 pub struct Stored {
     pub id: u64,
@@ -204,11 +221,17 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Deleted or edited messages whose text (or a previous version) contains
-    /// `query`, newest first.
-    pub fn search(&self, query: &str, limit: usize) -> Result<Vec<(Stored, bool)>> {
+    /// Deleted and edited messages, newest first: those whose text (or an
+    /// earlier version) contains `query`, of one kind, older than `before`.
+    /// Each comes with whether it was edited.
+    pub fn find(&self, f: &Find<'_>) -> Result<Vec<(Stored, bool)>> {
         let conn = self.conn.lock().unwrap();
-        let pattern = format!("%{}%", query.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
+        let pattern = format!("%{}%", f.query.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
+        let kind = match f.kind {
+            Kind::All => 0,
+            Kind::Deleted => 1,
+            Kind::Edited => 2,
+        };
         let mut stmt = conn.prepare_cached(
             "SELECT m.id, m.channel_id, m.content, m.json, m.deleted_at,
                     EXISTS (SELECT 1 FROM edits e WHERE e.message_id = m.id)
@@ -216,9 +239,15 @@ impl Store {
              WHERE (m.deleted_at IS NOT NULL OR m.id IN (SELECT message_id FROM edits))
                AND (?1 = '%%' OR m.content LIKE ?1 ESCAPE '\\'
                     OR m.id IN (SELECT message_id FROM edits WHERE content LIKE ?1 ESCAPE '\\'))
+               AND (?3 = 0 OR (?3 = 1 AND m.deleted_at IS NOT NULL)
+                    OR (?3 = 2 AND m.id IN (SELECT message_id FROM edits)))
+               AND (?4 IS NULL OR m.id < ?4)
              ORDER BY m.id DESC LIMIT ?2",
         )?;
-        let rows = stmt.query_map(params![pattern, limit as i64], |r| Ok((row_to_stored(r)?, r.get::<_, bool>(5)?)))?;
+        let before = f.before.map(|b| b as i64);
+        let rows = stmt.query_map(params![pattern, f.limit as i64, kind, before], |r| {
+            Ok((row_to_stored(r)?, r.get::<_, bool>(5)?))
+        })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
