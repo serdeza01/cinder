@@ -125,6 +125,7 @@ If a new version causes problems, the **Updates** section of the settings page c
 
 - **Safe mode.** If mods crash several times, or if Discord fails to load several times in a row, cinder pauses every mod and relays Discord's traffic unchanged, so that Discord keeps working. A notification says so. Turn the mods back on from the cinder icon or the settings page. Safe mode ends by itself when cinder is updated.
 - **Pause all mods** (cinder icon or settings page) does the same by hand: handy to check whether a problem comes from cinder.
+- **Health** on the settings page shows when each mod last did something. Discord updates Phoenix often: a mod that acts almost every day you use Discord and did nothing on the last two days is flagged, and if Discord was updated in between, a notification says so. cinder keeps this in `health.json` (mod names and counts per day, nothing about your messages or contacts).
 - **Problems** on the settings page shows the recent log and copies a report for a GitHub issue: cinder's and Phoenix's versions, which mods are on and the recent log. The log never holds your messages, your token or request headers.
 
 ## Uninstall

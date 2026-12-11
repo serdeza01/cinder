@@ -150,6 +150,7 @@ pub fn on_event(app: &App, t: &str, d: &Value) {
             if was_friend && cfg.mods.relationship_notifier && !did_it_myself(app, "friend", id) {
                 let name = user_name(app, id, &d["user"]);
                 app.notify("💔 Friend removed", &format!("{name} is no longer your friend."));
+                app.health.acted("removal-alerts");
             }
         }
         "GUILD_DELETE" => {
@@ -163,6 +164,7 @@ pub fn on_event(app: &App, t: &str, d: &Value) {
             }
             let name = guilds::guild_name(app, id).unwrap_or_else(|| "a server".into());
             app.notify("🚪 Removed from a server", &format!("You are no longer in {name}."));
+            app.health.acted("removal-alerts");
         }
         "CHANNEL_RECIPIENT_REMOVE" => {
             let (Some(channel), Some(user)) = (snowflake(&d["channel_id"]), snowflake(&d["user"]["id"])) else {
@@ -180,6 +182,7 @@ pub fn on_event(app: &App, t: &str, d: &Value) {
                 .and_then(|g| g.name.clone())
                 .unwrap_or_else(|| "a group".into());
             app.notify("🚪 Removed from a group", &format!("You were removed from {name}."));
+            app.health.acted("removal-alerts");
         }
         "SESSIONS_REPLACE" => on_sessions(app, d),
         "VOICE_STATE_UPDATE" => {
@@ -244,6 +247,7 @@ fn on_sessions(app: &App, d: &Value) {
             "🔐 New login on your account",
             &format!("{client} on {os}. If it wasn't you, change your password and log out other devices."),
         );
+        app.health.acted("login-alerts");
     }
 }
 
@@ -268,6 +272,7 @@ fn observe_names(app: &App, user: &Value) {
             debug!("name history: {e}");
         }
     }
+    app.health.acted("name-history");
 }
 
 fn is_blocked(app: &App, user: u64) -> bool {
@@ -276,10 +281,14 @@ fn is_blocked(app: &App, user: u64) -> bool {
 
 /// A message from someone you blocked, to drop entirely.
 pub fn should_drop(app: &App, msg: &Value) -> bool {
-    crate::settings::scopes::config_here(app, snowflake(&msg["channel_id"]), snowflake(&msg["guild_id"]))
+    let drop = crate::settings::scopes::config_here(app, snowflake(&msg["channel_id"]), snowflake(&msg["guild_id"]))
         .mods
         .no_blocked_messages
-        && snowflake(&msg["author"]["id"]).is_some_and(|u| is_blocked(app, u))
+        && snowflake(&msg["author"]["id"]).is_some_and(|u| is_blocked(app, u));
+    if drop {
+        app.health.acted("no-blocked");
+    }
+    drop
 }
 
 static SPOILER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)\|\|(.+?)\|\|").unwrap());
@@ -292,9 +301,12 @@ pub fn adjust_message(app: &App, msg: &mut Value) -> bool {
         if let Some(flags) = msg["author"]["public_flags"].as_u64().filter(|f| f & SPAMMER != 0) {
             msg["author"]["public_flags"] = json!(flags & !SPAMMER);
             changed = true;
+            app.health.acted("likely-spam");
         }
     }
     if cfg.mods.reveal_spoilers {
+        let before = changed;
+        changed = false;
         if let Some(content) = msg["content"].as_str() {
             if content.contains("||") {
                 let revealed = SPOILER.replace_all(content, "$1").into_owned();
@@ -314,6 +326,10 @@ pub fn adjust_message(app: &App, msg: &mut Value) -> bool {
                 changed = true;
             }
         }
+        if changed {
+            app.health.acted("spoilers");
+        }
+        changed |= before;
     }
     changed
 }
@@ -380,6 +396,7 @@ pub fn observe_message(app: &App, msg: &Value) {
                 .unwrap_or_default();
             let text = one_line(msg["content"].as_str().unwrap_or_default(), 120);
             app.notify(&format!("🔔 Keyword: {word}"), &format!("{who}{place}: {text}"));
+            app.health.acted("keywords");
         }
     }
 }
@@ -493,6 +510,7 @@ async fn enrich(app: &Arc<App>, mut msg: Value) -> Result<()> {
                     msg["embeds"] = json!([embed]);
                 }
                 changed = true;
+                app.health.acted("link-previews");
             }
         }
     }
@@ -504,6 +522,7 @@ async fn enrich(app: &Arc<App>, mut msg: Value) -> Result<()> {
             if let Some(original) = fetch_message(app, ref_channel, reference).await {
                 msg["referenced_message"] = original;
                 changed = true;
+                app.health.acted("fix-missing");
             }
         }
         // Mentions of users Phoenix does not know.
@@ -523,6 +542,7 @@ async fn enrich(app: &Arc<App>, mut msg: Value) -> Result<()> {
                     msg["mentions"] = json!([user]);
                 }
                 changed = true;
+                app.health.acted("fix-missing");
             }
         }
     }
@@ -569,9 +589,12 @@ pub fn patch_profile(app: &App, user_id: u64, body: &[u8]) -> Option<Vec<u8>> {
                 v["premium_type"] = json!(2);
             }
             changed = true;
+            app.health.acted("fake-themes");
         }
     }
     if cfg.mods.no_profile_themes && !me {
+        let before = changed;
+        changed = false;
         for key in ["user_profile", "guild_member_profile"] {
             if let Some(obj) = v.get_mut(key).and_then(Value::as_object_mut) {
                 for field in ["theme_colors", "profile_effect", "popout_animation_particle_type", "emoji"] {
@@ -582,6 +605,10 @@ pub fn patch_profile(app: &App, user_id: u64, body: &[u8]) -> Option<Vec<u8>> {
                 }
             }
         }
+        if changed {
+            app.health.acted("no-themes");
+        }
+        changed |= before;
     }
 
     let mut lines = Vec::new();
@@ -594,6 +621,7 @@ pub fn patch_profile(app: &App, user_id: u64, body: &[u8]) -> Option<Vec<u8>> {
             } else {
                 format!("🔊 In <#{channel}> ({guild})")
             });
+            app.health.acted("voice-profile");
         }
     }
     if cfg.mods.name_history && !me {
@@ -605,6 +633,7 @@ pub fn patch_profile(app: &App, user_id: u64, body: &[u8]) -> Option<Vec<u8>> {
                 if !old.is_empty() {
                     let shown: Vec<String> = old.iter().rev().take(5).cloned().collect();
                     lines.push(format!("📜 Also known as: {}", shown.join(", ")));
+                    app.health.acted("name-history");
                 }
             }
             Err(e) => warn!("name history: {e}"),

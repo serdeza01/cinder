@@ -134,8 +134,12 @@ pub fn dearrow(app: &Arc<App>, msg: &mut Value) -> bool {
             }
             if any && apply_branding(&mut later).0 {
                 app.inject("MESSAGE_UPDATE", later);
+                app.health.acted("dearrow");
             }
         });
+    }
+    if changed {
+        app.health.acted("dearrow");
     }
     changed
 }
@@ -320,12 +324,14 @@ pub async fn patch_profile(app: &App, user_id: u64, body: &[u8]) -> Option<Vec<u
                 v["user_profile"]["banner"] = json!(hash);
             }
             changed = true;
+            app.health.acted("usrbg");
         }
     }
     if cfg.mods.review_db {
         if let Ok(Some((count, lines))) = tokio::time::timeout(Duration::from_secs(2), reviews(user_id)).await {
             if count > 0 && !lines.is_empty() {
                 let block = format!("-# ⭐ ReviewDB: {count} review(s)\n{}", lines.join("\n"));
+                app.health.acted("reviewdb");
                 changed |= crate::plugins::mutual_groups::append_bio(v.get_mut("user_profile"), &block);
             }
         }

@@ -362,6 +362,7 @@ pub fn patch_profile(app: &App, user_id: u64, body: &[u8]) -> Result<Option<Vec<
         return Ok(None);
     }
     debug!("profile {user_id}: {} mutual group(s)", groups.len());
+    app.health.acted("groups");
     Ok(Some(serde_json::to_vec(&v)?))
 }
 

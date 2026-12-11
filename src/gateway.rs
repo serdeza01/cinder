@@ -268,6 +268,11 @@ where
                                 *app.injector.lock().unwrap() = Some(inject_tx.clone());
                                 *app.upstream.lock().unwrap() = Some(upstream_inject_tx.clone());
                                 registered = true;
+                                let cfg = app.cfg();
+                                app.health.connected(&cfg, crate::launcher::discord_version(&cfg.launcher));
+                                if let Some((title, text)) = app.health.notice(&cfg) {
+                                    app.notify(&title, &text);
+                                }
                             }
                         }
                         Message::Close(frame) => {
@@ -299,6 +304,7 @@ where
     };
     if let Some(t) = loaded_at {
         app.safe.session_ended(app, t.elapsed());
+        app.health.disconnected();
     }
     // This connection is closed: nothing is injected into it anymore.
     let mut injector = app.injector.lock().unwrap();

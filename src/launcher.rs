@@ -299,6 +299,24 @@ mod platform {
 pub use platform::discord_root;
 pub use platform::locate;
 
+/// Discord Phoenix's version (from its newest `phoenix-<version>` folder),
+/// for the health page and bug reports.
+pub fn discord_version(cfg: &LauncherConfig) -> Option<String> {
+    #[cfg(windows)]
+    let dir = {
+        let exe = platform::exe_name(cfg.channel);
+        latest_versioned_dir(&discord_root(cfg).ok()?, |d| d.join(exe).exists())?
+    };
+    #[cfg(not(windows))]
+    let dir = locate(cfg)
+        .ok()?
+        .exe
+        .ancestors()
+        .find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("phoenix-")))?
+        .to_path_buf();
+    dir.file_name()?.to_str()?.strip_prefix("phoenix-").map(str::to_string)
+}
+
 /// Release channels with Discord Phoenix installed on this computer.
 pub fn phoenix_channels() -> Vec<ReleaseChannel> {
     ReleaseChannel::ALL

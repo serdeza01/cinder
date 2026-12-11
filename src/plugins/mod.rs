@@ -75,6 +75,7 @@ pub fn on_gateway_payload(app: &Arc<App>, raw: Vec<u8>) -> Outcome {
             Some(Ok(None)) | None => vec![raw],
             Some(Err(e)) => {
                 warn!("gateway plugin ({t}): {e:#}");
+                app.health.problem(t, false);
                 vec![raw]
             }
         },
@@ -271,8 +272,9 @@ fn patch_ready(app: &Arc<App>, raw: &[u8]) -> Result<Option<Vec<Vec<u8>>>> {
     }
     let mut v: Value = serde_json::from_slice(raw)?;
     let mut changed = false;
-    if nitro {
-        changed |= outgoing::patch_ready(&mut v);
+    if nitro && outgoing::patch_ready(&mut v) {
+        app.health.acted("fake-nitro");
+        changed = true;
     }
     if risky {
         changed |= risky::patch_ready(app, &mut v);

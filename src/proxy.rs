@@ -85,6 +85,7 @@ async fn handle_client(mut sock: TcpStream, app: Arc<App>) -> Result<()> {
         // NoTrack: Phoenix's crash reports (Sentry) never leave the computer.
         let lower = host.to_ascii_lowercase();
         if app.cfg().mods.no_track && (lower == "sentry.io" || lower.ends_with(".sentry.io")) {
+            app.health.acted("no-track");
             sock.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n").await?;
             return Ok(());
         }

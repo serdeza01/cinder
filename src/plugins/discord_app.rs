@@ -379,6 +379,11 @@ fn home(app: &App, note: Option<&str>) -> View {
     if let (true, Some(latest)) = (status.available, &status.latest) {
         content.push_str(&format!("\n⬆️ cinder **{latest}** is out."));
     }
+    let flagged = app.health.flagged(&cfg);
+    if !flagged.is_empty() {
+        let names: Vec<&str> = flagged.iter().filter_map(|f| Mod::find(&f.id)).map(|m| m.name()).collect();
+        content.push_str(&format!("\n⚠️ May have stopped working: {} (settings page → Health).", names.join(", ")));
+    }
     if let Some(note) = note {
         content.push_str(&format!("\n\n{note}"));
     }
@@ -681,6 +686,7 @@ async fn respond(app: &Arc<App>, payload: &Value) -> Reply {
                         } else {
                             actions::translate(text, &cfg.translate.target)
                                 .await
+                                .inspect(|_| app.health.acted("translate"))
                                 .unwrap_or_else(|e| format!("Could not translate: {e:#}"))
                         }))
                     }

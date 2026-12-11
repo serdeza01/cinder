@@ -22,9 +22,13 @@ pub fn init_time_zone() {
     let _ = OFFSET.set(time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC));
 }
 
+/// The local time, in the time zone read at start.
+pub fn local_now() -> time::OffsetDateTime {
+    time::OffsetDateTime::now_utc().to_offset(OFFSET.get().copied().unwrap_or(time::UtcOffset::UTC))
+}
+
 fn clock() -> String {
-    let offset = OFFSET.get().copied().unwrap_or(time::UtcOffset::UTC);
-    let now = time::OffsetDateTime::now_utc().to_offset(offset);
+    let now = local_now();
     format!("{:02}:{:02}:{:02}", now.hour(), now.minute(), now.second())
 }
 

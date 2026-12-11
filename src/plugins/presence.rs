@@ -69,6 +69,8 @@ pub struct Decor {
     replace: Option<String>,
     /// Added after the name (with a leading space).
     suffix: String,
+    /// The mods that added something (for the health page).
+    mods: Vec<&'static str>,
 }
 
 impl Decor {
@@ -111,6 +113,10 @@ fn decor_for(
 ) -> Decor {
     let replace = local_nickname(cfg, uid);
     let mut parts: Vec<String> = Vec::new();
+    let mut mods: Vec<&'static str> = Vec::new();
+    if replace.is_some() {
+        mods.push("nicknames");
+    }
     if cfg.mods.show_usernames {
         let known = s.users_full.get(&uid);
         let username = user["username"].as_str().or_else(|| known.and_then(|u| u["username"].as_str()));
@@ -123,11 +129,13 @@ fn decor_for(
                 .unwrap_or(username);
             if !shown.eq_ignore_ascii_case(username) {
                 parts.push(format!("({username})"));
+                mods.push("usernames");
             }
         }
     }
     if cfg.mods.owner_crown && guild.and_then(|g| s.guilds.by_id.get(&g)).and_then(|g| g.owner_id) == Some(uid) {
         parts.push("👑".to_string());
+        mods.push("crown");
     }
     if cfg.mods.timeout_duration {
         let until = member
@@ -137,13 +145,15 @@ fn decor_for(
             let left = (until - time::OffsetDateTime::now_utc()).whole_seconds();
             if left > 0 {
                 parts.push(format!("⏳{}", short_duration(left)));
+                mods.push("timeouts");
             }
         }
     }
     if cfg.platform_indicators.on_name() && !icons.is_empty() {
         parts.push(icons.to_string());
+        mods.push("devices");
     }
-    Decor { replace, suffix: if parts.is_empty() { String::new() } else { format!(" {}", parts.join(" ")) } }
+    Decor { replace, suffix: if parts.is_empty() { String::new() } else { format!(" {}", parts.join(" ")) }, mods }
 }
 
 /// Does any mod change names?
@@ -230,7 +240,7 @@ pub fn is_typing_in_dm(s: &Session, user: u64) -> bool {
 }
 
 /// Decorates a presence (object with `status` and `client_status`).
-fn handle_presence(s: &mut Session, cfg: &Config, p: &mut Value, guild: Option<u64>) -> bool {
+fn handle_presence(s: &mut Session, cfg: &Config, p: &mut Value, guild: Option<u64>, acted: &mut Acted) -> bool {
     let Some(uid) = presence_user_id(p) else { return false };
     if Some(uid) == s.self_id {
         return false;
@@ -250,12 +260,26 @@ fn handle_presence(s: &mut Session, cfg: &Config, p: &mut Value, guild: Option<u
             }
         }
         let decor = decor_for(cfg, s, uid, &p["user"], guild, None, &icons);
-        changed |= decorate_user_name(&mut p["user"], &decor);
+        if decorate_user_name(&mut p["user"], &decor) {
+            acted.extend(&decor.mods);
+            changed = true;
+        }
     }
     let typing = is_typing_in_dm(s, uid);
     let status_icons = if cfg.platform_indicators.on_status() { icons.as_str() } else { "" };
-    changed |= decorate_status(p, typing, status_icons);
+    if decorate_status(p, typing, status_icons) {
+        acted.extend(status_mods(typing, status_icons));
+        changed = true;
+    }
     changed
+}
+
+/// Mods that act on names and statuses, seen while decorating an event.
+type Acted = std::collections::BTreeSet<&'static str>;
+
+/// The mods behind a status decoration.
+fn status_mods(typing: bool, icons: &str) -> impl Iterator<Item = &'static str> {
+    [typing.then_some("typing"), (!icons.is_empty()).then_some("devices")].into_iter().flatten()
 }
 
 fn is_presence(v: &Value) -> bool {
@@ -270,14 +294,14 @@ fn is_member(v: &Value) -> bool {
     })
 }
 
-fn walk(s: &mut Session, cfg: &Config, v: &mut Value, guild: Option<u64>) -> usize {
+fn walk(s: &mut Session, cfg: &Config, v: &mut Value, guild: Option<u64>, acted: &mut Acted) -> usize {
     if is_presence(v) {
-        return usize::from(handle_presence(s, cfg, v, guild));
+        return usize::from(handle_presence(s, cfg, v, guild, acted));
     }
     if is_member(v) {
         // Member list item: its presence first, then its name.
         remember_user(s, &v["user"]);
-        let mut n = walk(s, cfg, &mut v["presence"], guild);
+        let mut n = walk(s, cfg, &mut v["presence"], guild, acted);
         let Some(uid) = snowflake(&v["user"]["id"]) else { return n };
         if Some(uid) == s.self_id || !names_decorated(cfg) {
             return n;
@@ -286,15 +310,17 @@ fn walk(s: &mut Session, cfg: &Config, v: &mut Value, guild: Option<u64>) -> usi
         let decor = decor_for(cfg, s, uid, &v["user"], guild, Some(&*v), &icons);
         if decorate_user_name(&mut v["user"], &decor) {
             n += 1;
+            acted.extend(&decor.mods);
         }
         if decorate_nick(v, &decor) {
             n += 1;
+            acted.extend(&decor.mods);
         }
         return n;
     }
     match v {
-        Value::Object(obj) => obj.values_mut().map(|c| walk(s, cfg, c, guild)).sum(),
-        Value::Array(list) => list.iter_mut().map(|c| walk(s, cfg, c, guild)).sum(),
+        Value::Object(obj) => obj.values_mut().map(|c| walk(s, cfg, c, guild, acted)).sum(),
+        Value::Array(list) => list.iter_mut().map(|c| walk(s, cfg, c, guild, acted)).sum(),
         _ => 0,
     }
 }
@@ -303,8 +329,12 @@ fn walk(s: &mut Session, cfg: &Config, v: &mut Value, guild: Option<u64>) -> usi
 /// Returns the number of changed items.
 pub fn decorate_all(app: &App, v: &mut Value) -> usize {
     let guild = snowflake(&v["guild_id"]);
-    let mut s = app.session.lock().unwrap();
-    walk(&mut s, &app.cfg(), v, guild)
+    let mut acted = Acted::new();
+    let changed = walk(&mut app.session.lock().unwrap(), &app.cfg(), v, guild, &mut acted);
+    for id in acted {
+        app.health.acted(id);
+    }
+    changed
 }
 
 /// Author of a message (and their server nickname): icons after the name.
@@ -326,6 +356,11 @@ pub fn decorate_message_author(app: &App, msg: &mut Value) -> bool {
     let mut changed = decorate_user_name(&mut msg["author"], &decor);
     if msg["member"].is_object() {
         changed |= decorate_nick(&mut msg["member"], &decor);
+    }
+    if changed {
+        for id in &decor.mods {
+            app.health.acted(id);
+        }
     }
     changed
 }
@@ -365,8 +400,18 @@ pub fn presence_event(app: &App, user: u64) -> Value {
     };
     let icons = presence_icons(&p);
     let decor = decor_for(&cfg, &s, user, &p["user"], None, None, &icons);
-    decorate_user_name(&mut p["user"], &decor);
-    decorate_status(&mut p, typing, if cfg.platform_indicators.on_status() { &icons } else { "" });
+    let mut acted = Acted::new();
+    if decorate_user_name(&mut p["user"], &decor) {
+        acted.extend(&decor.mods);
+    }
+    let status_icons = if cfg.platform_indicators.on_status() { icons.as_str() } else { "" };
+    if decorate_status(&mut p, typing, status_icons) {
+        acted.extend(status_mods(typing, status_icons));
+    }
+    drop(s);
+    for id in acted {
+        app.health.acted(id);
+    }
     p
 }
 
@@ -441,7 +486,7 @@ mod tests {
             "user": {"id": "2", "username": "caca", "global_name": "Cacaplyn"},
             "status": "online", "client_status": {"mobile": "online"}, "activities": []
         });
-        assert!(handle_presence(&mut s, &cfg(PlatformStyle::Name), &mut p, None));
+        assert!(handle_presence(&mut s, &cfg(PlatformStyle::Name), &mut p, None, &mut Acted::new()));
         assert_eq!(p["user"]["global_name"], "Cacaplyn 📱");
         assert!(p["activities"].as_array().unwrap().is_empty());
         // The kept copy stays clean.
@@ -453,12 +498,12 @@ mod tests {
         let mut s = Session::default();
         s.users_full.insert(2, json!({"id": "2", "username": "rick", "global_name": null}));
         let mut p = json!({"user": {"id": "2"}, "status": "offline", "client_status": {}, "activities": []});
-        assert!(handle_presence(&mut s, &cfg(PlatformStyle::Name), &mut p, None));
+        assert!(handle_presence(&mut s, &cfg(PlatformStyle::Name), &mut p, None, &mut Acted::new()));
         assert_eq!(p["user"]["username"], "rick");
         assert!(p["user"]["global_name"].is_null());
 
         let mut p = json!({"user": {"id": "2"}, "status": "dnd", "client_status": {"desktop": "dnd", "web": "dnd"}, "activities": []});
-        handle_presence(&mut s, &cfg(PlatformStyle::Name), &mut p, None);
+        handle_presence(&mut s, &cfg(PlatformStyle::Name), &mut p, None, &mut Acted::new());
         assert_eq!(p["user"]["global_name"], "rick 💻🌐");
     }
 
@@ -470,7 +515,7 @@ mod tests {
             "client_status": {"mobile": "online", "desktop": "idle"},
             "activities": [{"type": 4, "name": "Custom Status", "state": "Robux shop in bio"}]
         });
-        handle_presence(&mut s, &cfg(PlatformStyle::Status), &mut p, None);
+        handle_presence(&mut s, &cfg(PlatformStyle::Status), &mut p, None, &mut Acted::new());
         assert_eq!(p["activities"][0]["state"], "💻📱 Robux shop in bio");
     }
 

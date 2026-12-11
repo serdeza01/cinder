@@ -11,5 +11,6 @@ pub fn should_block(app: &App, channel_id: u64) -> bool {
         return false;
     }
     debug!("silent typing: typing indicator blocked (channel {channel_id})");
+    app.health.acted("silent-typing");
     true
 }

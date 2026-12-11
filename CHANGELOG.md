@@ -4,6 +4,9 @@ All notable changes to cinder are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+### Added
+- **Health** on the settings page: when each mod last did something, how often, and the errors caught. A mod that acts almost every day and stops is flagged ⚠️ (also in `/cinder menu`); when it stopped after an update of Discord, a notification says so. Bug reports include it.
+
 ### Fixed
 - Right-click someone → Apps → cinder → **Write a ReviewDB review** answered “Unknown action” instead of opening the review window.
 

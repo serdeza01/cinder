@@ -165,6 +165,7 @@ impl SafeMode {
     /// A mod crashed (its panic was caught).
     pub fn mod_crashed(&self, app: &App, what: &str) {
         self.crashes_seen.fetch_add(1, Ordering::Relaxed);
+        app.health.problem(what, true);
         warn!("a mod crashed ({what}): the original data was used instead");
         if count(&self.crashes, Instant::now(), CRASH_WINDOW, CRASHES) {
             self.enter(app, "Some mods crashed several times.", false);

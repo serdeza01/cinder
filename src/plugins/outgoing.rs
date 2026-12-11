@@ -62,6 +62,7 @@ pub fn rewrite_upload_slots(app: &App, body: Bytes, channel_id: u64) -> Bytes {
     if !changed {
         return body;
     }
+    app.health.acted("anonymise");
     serde_json::to_vec(&payload).map(Bytes::from).unwrap_or(body)
 }
 
@@ -96,15 +97,18 @@ fn transform(app: &App, cfg: &Config, channel_id: Option<u64>, payload: &mut Val
             }
         }
         changed = true;
+        app.health.acted("reply-ping");
     }
-    if cfg.mods.fake_nitro && !guilds::has_nitro(app) {
-        changed |= stickers_as_images(app, channel_id, payload);
+    if cfg.mods.fake_nitro && !guilds::has_nitro(app) && stickers_as_images(app, channel_id, payload) {
+        app.health.acted("fake-nitro");
+        changed = true;
     }
     if cfg.mods.anonymise_files {
         for file in payload.get_mut("attachments").and_then(Value::as_array_mut).into_iter().flatten() {
             if let Some(name) = file["filename"].as_str() {
                 file["filename"] = json!(anonymous_name(app, name));
                 changed = true;
+                app.health.acted("anonymise");
             }
         }
     }
@@ -117,29 +121,44 @@ fn transform_content(app: &App, cfg: &Config, channel_id: Option<u64>, content: 
     if cfg.mods.tags {
         let tags = tag_list(cfg);
         if !tags.is_empty() {
-            text = map_outside_code(&text, |t| expand_tags(t, &tags));
+            step(app, "tags", &mut text, |t| map_outside_code(t, |t| expand_tags(t, &tags)));
         }
     }
     if cfg.mods.text_replace && !cfg.text_replace.rules.is_empty() {
         let rules = compiled_rules(&cfg.text_replace.rules);
-        text = map_outside_code(&text, |t| apply_rules(t, &rules));
+        step(app, "text-replace", &mut text, |t| map_outside_code(t, |t| apply_rules(t, &rules)));
     }
     if cfg.mods.send_timestamps {
-        text = map_outside_code(&text, |t| timestamps(t, &cfg.timestamps.style, local_offset()));
+        step(app, "timestamps", &mut text, |t| {
+            map_outside_code(t, |t| timestamps(t, &cfg.timestamps.style, local_offset()))
+        });
     }
     if cfg.mods.fake_nitro && !guilds::has_nitro(app) {
         let size = cfg.fake_nitro.emoji_size.clamp(16, 512);
-        text = map_outside_code(&text, |t| {
-            emojis_as_images(t, size, |id| channel_id.is_some_and(|c| guilds::usable_without_nitro(app, c, id, false)))
+        step(app, "fake-nitro", &mut text, |t| {
+            map_outside_code(t, |t| {
+                emojis_as_images(t, size, |id| {
+                    channel_id.is_some_and(|c| guilds::usable_without_nitro(app, c, id, false))
+                })
+            })
         });
     }
     if cfg.clean_links.enabled {
-        text = clean_links::clean_text(&text).into_owned();
+        step(app, "links", &mut text, |t| clean_links::clean_text(t).into_owned());
     }
     if cfg.mods.unindent {
-        text = unindent_code_blocks(&text);
+        step(app, "unindent", &mut text, unindent_code_blocks);
     }
     (text != content).then_some(text)
+}
+
+/// Runs one mod on the text, and notes when it changed something.
+fn step(app: &App, id: &str, text: &mut String, f: impl FnOnce(&str) -> String) {
+    let new = f(text);
+    if new != *text {
+        app.health.acted(id);
+        *text = new;
+    }
 }
 
 /// Applies `f` to the parts of `text` that are not code (```blocks``` and `inline`).
