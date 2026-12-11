@@ -1,25 +1,15 @@
-//! One-click install and clean uninstall.
-//!
-//! Install (for each Discord release channel with Phoenix: Stable, PTB, Canary):
-//! 1. copies `cinder.exe` to `%LOCALAPPDATA%\Programs\cinder` (shared);
-//! 2. installs the local certificate (shared, Windows asks for confirmation);
-//! 3. starts cinder with Windows for that channel (it replaces Discord's own
-//!    autostart entry);
-//! 4. makes that channel's Discord shortcuts (Start menu, desktop, taskbar)
-//!    open Discord through cinder, and adds a "cinder" Start menu shortcut.
-//!
-//! Everything that is changed is backed up in the channel's `install.json`
-//! and restored by the uninstall.
+//! Windows install: `%LOCALAPPDATA%\Programs\cinder`, registry autostart,
+//! Discord shortcuts pointed at cinder.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tracing::{info, warn};
 use winreg::enums::HKEY_CURRENT_USER;
 use winreg::RegKey;
 
+use super::{background_args, copy_executable, launch_args, load_state, save_state, ShortcutBackup};
 use crate::ca::{self, Ca};
 use crate::config::{Config, Paths, ReleaseChannel};
 use crate::launcher;
@@ -27,46 +17,9 @@ use crate::util::hidden_command;
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct InstallState {
-    pub exe: String,
-    pub version: String,
-    /// Discord shortcuts as they were before the install.
-    pub shortcuts: Vec<ShortcutBackup>,
-    /// Discord's own autostart entry, removed while cinder starts Discord.
-    pub discord_autostart: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ShortcutBackup {
-    pub path: String,
-    pub target: String,
-    pub args: String,
-    pub icon: String,
-}
-
 pub fn installed_exe() -> Result<PathBuf> {
     let local = std::env::var_os("LOCALAPPDATA").context("LOCALAPPDATA is not set")?;
     Ok(PathBuf::from(local).join("Programs").join("cinder").join("cinder.exe"))
-}
-
-pub fn load_state(paths: &Paths) -> Option<InstallState> {
-    let text = std::fs::read_to_string(&paths.install_state).ok()?;
-    serde_json::from_str(&text).ok()
-}
-
-fn save_state(paths: &Paths, state: &InstallState) -> Result<()> {
-    std::fs::write(&paths.install_state, serde_json::to_string_pretty(state)?)?;
-    Ok(())
-}
-
-pub fn is_installed(paths: &Paths) -> bool {
-    load_state(paths).is_some_and(|s| Path::new(&s.exe).exists())
-}
-
-/// Release channels cinder is installed for.
-pub fn installed_channels() -> Vec<ReleaseChannel> {
-    ReleaseChannel::ALL.into_iter().filter(|c| Paths::resolve(*c).is_ok_and(|p| is_installed(&p))).collect()
 }
 
 /// Name of Discord's own autostart value for a release channel.
@@ -83,22 +36,6 @@ fn run_value(channel: ReleaseChannel) -> String {
     match channel.folder() {
         Some(sub) => format!("cinder-{sub}"),
         None => "cinder".to_string(),
-    }
-}
-
-/// Arguments that start cinder and open a channel's Discord.
-pub fn launch_args(channel: ReleaseChannel) -> Vec<String> {
-    match channel {
-        ReleaseChannel::Stable => vec!["launch".into()],
-        other => vec!["launch".into(), "--channel".into(), other.arg().into()],
-    }
-}
-
-/// Arguments that start cinder in the tray for a channel (Windows startup).
-pub fn background_args(channel: ReleaseChannel) -> Vec<String> {
-    match channel {
-        ReleaseChannel::Stable => vec!["background".into()],
-        other => vec!["background".into(), "--channel".into(), other.arg().into()],
     }
 }
 
@@ -230,17 +167,6 @@ pub fn repair_shortcuts(paths: &Paths, cfg: &Config) {
     }
 }
 
-/// Copies the running executable to the install folder (if needed).
-pub fn copy_executable() -> Result<PathBuf> {
-    let exe = installed_exe()?;
-    let current = std::env::current_exe()?;
-    if !same_file(&current, &exe) {
-        std::fs::create_dir_all(exe.parent().context("install folder")?)?;
-        std::fs::copy(&current, &exe).with_context(|| format!("copying cinder to {}", exe.display()))?;
-    }
-    Ok(exe)
-}
-
 /// Installs cinder for one release channel. Returns the installed executable.
 pub fn install(paths: &Paths, cfg: &Config, ca: &Ca) -> Result<PathBuf> {
     let channel = cfg.launcher.channel;
@@ -312,13 +238,6 @@ pub fn uninstall_everything(ca: &Ca) -> Result<()> {
     Ok(())
 }
 
-fn same_file(a: &Path, b: &Path) -> bool {
-    match (a.canonicalize(), b.canonicalize()) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => false,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -334,10 +253,7 @@ mod tests {
     }
 
     #[test]
-    fn channel_specific_arguments() {
-        assert_eq!(launch_args(ReleaseChannel::Stable), vec!["launch"]);
-        assert_eq!(launch_args(ReleaseChannel::Ptb), vec!["launch", "--channel", "ptb"]);
-        assert_eq!(background_args(ReleaseChannel::Canary), vec!["background", "--channel", "canary"]);
+    fn channel_specific_names() {
         assert_eq!(run_value(ReleaseChannel::Stable), "cinder");
         assert_eq!(run_value(ReleaseChannel::Ptb), "cinder-ptb");
         assert_eq!(own_shortcut(ReleaseChannel::Ptb).0, "cinder (Discord PTB)");

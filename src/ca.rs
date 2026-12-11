@@ -5,11 +5,11 @@
 //! to intercept any other website. Every install generates its own CA.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
 use rcgen::{
     BasicConstraints, Certificate, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose,
     GeneralSubtree, IsCa, KeyPair, KeyUsagePurpose, NameConstraints, SerialNumber,
@@ -18,7 +18,6 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use tracing::info;
 
 use crate::config::Paths;
-use crate::util::hidden_command;
 
 pub const CA_COMMON_NAME: &str = "Cinder Local CA (Discord domains only)";
 
@@ -144,46 +143,118 @@ impl Ca {
     }
 }
 
-fn powershell(script: &str) -> Result<std::process::Output> {
-    Ok(hidden_command("powershell").args(["-NoProfile", "-NonInteractive", "-Command", script]).output()?)
+#[cfg(windows)]
+mod system {
+    use std::path::Path;
+
+    use anyhow::{bail, Result};
+    use tracing::info;
+
+    use super::Ca;
+    use crate::config::Paths;
+    use crate::util::hidden_command;
+
+    fn powershell(script: &str) -> Result<std::process::Output> {
+        Ok(hidden_command("powershell").args(["-NoProfile", "-NonInteractive", "-Command", script]).output()?)
+    }
+
+    /// True if the CA is in the current user's "Trusted Root Certification Authorities" store.
+    pub fn is_installed(ca: &Ca) -> Result<bool> {
+        let out = powershell(&format!("Test-Path 'Cert:\\CurrentUser\\Root\\{}'", ca.thumbprint()))?;
+        Ok(String::from_utf8_lossy(&out.stdout).trim().eq_ignore_ascii_case("true"))
+    }
+
+    /// Installs the CA for the current user (Windows asks for confirmation).
+    pub fn install(paths: &Paths, ca: &Ca) -> Result<()> {
+        if is_installed(ca)? {
+            return Ok(());
+        }
+        run_certutil(&["-user", "-addstore", "Root"], &Ca::cer_path(paths))?;
+        if !is_installed(ca)? {
+            bail!("the certificate was not installed (installation declined?)");
+        }
+        info!("local certificate installed");
+        Ok(())
+    }
+
+    pub fn uninstall(ca: &Ca) -> Result<()> {
+        if !is_installed(ca)? {
+            return Ok(());
+        }
+        let status = hidden_command("certutil").args(["-user", "-delstore", "Root", &ca.thumbprint()]).status()?;
+        if !status.success() || is_installed(ca)? {
+            bail!("could not remove the certificate");
+        }
+        info!("local certificate removed");
+        Ok(())
+    }
+
+    fn run_certutil(args: &[&str], file: &Path) -> Result<()> {
+        let status = hidden_command("certutil").args(args).arg(file).status()?;
+        if !status.success() {
+            bail!("certutil failed ({status})");
+        }
+        Ok(())
+    }
 }
 
-/// True if the CA is in the current user's "Trusted Root Certification Authorities" store.
-pub fn is_installed(ca: &Ca) -> Result<bool> {
-    let out = powershell(&format!("Test-Path 'Cert:\\CurrentUser\\Root\\{}'", ca.thumbprint()))?;
-    Ok(String::from_utf8_lossy(&out.stdout).trim().eq_ignore_ascii_case("true"))
+#[cfg(target_os = "macos")]
+mod system {
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    use anyhow::{bail, Context, Result};
+    use tracing::info;
+
+    use super::{Ca, CA_COMMON_NAME};
+    use crate::config::Paths;
+
+    fn login_keychain() -> Result<PathBuf> {
+        let home = std::env::var_os("HOME").context("HOME is not set")?;
+        Ok(PathBuf::from(home).join("Library/Keychains/login.keychain-db"))
+    }
+
+    /// True if the CA is in the login keychain.
+    pub fn is_installed(ca: &Ca) -> Result<bool> {
+        let out = Command::new("security")
+            .args(["find-certificate", "-a", "-Z", "-c", CA_COMMON_NAME])
+            .arg(login_keychain()?)
+            .output()?;
+        Ok(String::from_utf8_lossy(&out.stdout).to_uppercase().contains(&ca.thumbprint()))
+    }
+
+    /// Adds the CA to the login keychain as trusted for SSL (macOS asks for
+    /// the user's password).
+    pub fn install(paths: &Paths, ca: &Ca) -> Result<()> {
+        if is_installed(ca)? {
+            return Ok(());
+        }
+        let status = Command::new("security")
+            .args(["add-trusted-cert", "-r", "trustRoot", "-p", "ssl", "-k"])
+            .arg(login_keychain()?)
+            .arg(Ca::cer_path(paths))
+            .status()?;
+        if !status.success() || !is_installed(ca)? {
+            bail!("the certificate was not installed (installation declined?)");
+        }
+        info!("local certificate installed");
+        Ok(())
+    }
+
+    pub fn uninstall(ca: &Ca) -> Result<()> {
+        if !is_installed(ca)? {
+            return Ok(());
+        }
+        let status = Command::new("security")
+            .args(["delete-certificate", "-t", "-Z", &ca.thumbprint()])
+            .arg(login_keychain()?)
+            .status()?;
+        if !status.success() {
+            bail!("could not remove the certificate");
+        }
+        info!("local certificate removed");
+        Ok(())
+    }
 }
 
-/// Installs the CA for the current user (Windows asks for confirmation).
-pub fn install(paths: &Paths, ca: &Ca) -> Result<()> {
-    if is_installed(ca)? {
-        return Ok(());
-    }
-    let cer = Ca::cer_path(paths);
-    run_certutil(&["-user", "-addstore", "Root"], &cer)?;
-    if !is_installed(ca)? {
-        bail!("the certificate was not installed (installation declined?)");
-    }
-    info!("local certificate installed");
-    Ok(())
-}
-
-pub fn uninstall(ca: &Ca) -> Result<()> {
-    if !is_installed(ca)? {
-        return Ok(());
-    }
-    let status = hidden_command("certutil").args(["-user", "-delstore", "Root", &ca.thumbprint()]).status()?;
-    if !status.success() || is_installed(ca)? {
-        bail!("could not remove the certificate");
-    }
-    info!("local certificate removed");
-    Ok(())
-}
-
-fn run_certutil(args: &[&str], file: &Path) -> Result<()> {
-    let status = hidden_command("certutil").args(args).arg(file).status()?;
-    if !status.success() {
-        bail!("certutil failed ({status})");
-    }
-    Ok(())
-}
+pub use system::{install, is_installed, uninstall};

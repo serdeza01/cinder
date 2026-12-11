@@ -1,4 +1,5 @@
-//! Tray icon (near the clock) with the cinder menu: turn mods on or off,
+//! Tray icon (near the clock on Windows, in the menu bar on macOS) with the
+//! cinder menu: turn mods on or off,
 //! clear the history, restart Discord, uninstall, quit.
 
 use std::sync::Arc;
@@ -8,7 +9,6 @@ use tokio::runtime::Handle;
 use tracing::{info, warn};
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIconBuilder};
-use windows_sys::Win32::UI::WindowsAndMessaging::{DispatchMessageW, GetMessageW, TranslateMessage, MSG};
 
 use crate::config::{Config, Paths};
 use crate::plugins::{commands, presence};
@@ -169,7 +169,8 @@ fn handle(app: &Arc<App>, rt: &Handle, items: &Items, event: &MenuEvent) -> Next
             }
         });
     } else if id == items.folder.id() {
-        let _ = std::process::Command::new("explorer").arg(&app.paths.root).spawn();
+        let opener = if cfg!(windows) { "explorer" } else { "open" };
+        let _ = std::process::Command::new(opener).arg(&app.paths.root).spawn();
     } else if id == items.autostart.id() {
         let on = items.autostart.is_checked();
         if let Err(e) = install::set_autostart(app.cfg().launcher.channel, on) {
@@ -224,14 +225,21 @@ fn handle(app: &Arc<App>, rt: &Handle, items: &Items, event: &MenuEvent) -> Next
     Next::Continue
 }
 
-/// Shows the tray icon and runs the Windows message loop until "Quit".
-pub fn run(app: Arc<App>, rt: Handle) -> Result<()> {
-    let (menu, items) = build_menu(&app)?;
-    let _tray = TrayIconBuilder::new()
+fn tray_icon(app: &App, menu: Menu) -> Result<tray_icon::TrayIcon> {
+    Ok(TrayIconBuilder::new()
         .with_menu(Box::new(menu))
         .with_tooltip(format!("cinder — mods for {} (Phoenix)", app.cfg().launcher.channel.label()))
         .with_icon(ember_icon()?)
-        .build()?;
+        .build()?)
+}
+
+/// Shows the tray icon and runs the Windows message loop until "Quit".
+#[cfg(windows)]
+pub fn run(app: Arc<App>, rt: Handle) -> Result<()> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DispatchMessageW, GetMessageW, TranslateMessage, MSG};
+
+    let (menu, items) = build_menu(&app)?;
+    let _tray = tray_icon(&app, menu)?;
 
     let mut msg: MSG = unsafe { std::mem::zeroed() };
     loop {
@@ -251,4 +259,42 @@ pub fn run(app: Arc<App>, rt: Handle) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Shows the menu bar icon and runs the macOS event loop until "Quit".
+#[cfg(target_os = "macos")]
+pub fn run(app: Arc<App>, rt: Handle) -> Result<()> {
+    use tao::event::{Event, StartCause};
+    use tao::event_loop::{ControlFlow, EventLoopBuilder};
+
+    let event_loop = EventLoopBuilder::<MenuEvent>::with_user_event().build();
+    let proxy = std::sync::Mutex::new(event_loop.create_proxy());
+    MenuEvent::set_event_handler(Some(move |event| {
+        let _ = proxy.lock().unwrap().send_event(event);
+    }));
+    let (menu, items) = build_menu(&app)?;
+    let mut menu = Some(menu);
+    let mut tray = None;
+    event_loop.run(move |event, _, control_flow| {
+        *control_flow = ControlFlow::Wait;
+        match event {
+            // On macOS the icon must be created once the event loop runs.
+            Event::NewEvents(StartCause::Init) => {
+                if let Some(menu) = menu.take() {
+                    match tray_icon(&app, menu) {
+                        Ok(icon) => tray = Some(icon),
+                        Err(e) => warn!("menu bar icon: {e:#}"),
+                    }
+                }
+            }
+            Event::UserEvent(event) => {
+                if let Next::Quit = handle(&app, &rt, &items, &event) {
+                    info!("cinder is quitting");
+                    tray.take();
+                    std::process::exit(0);
+                }
+            }
+            _ => {}
+        }
+    })
 }

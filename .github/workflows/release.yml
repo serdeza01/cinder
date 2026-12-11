@@ -8,18 +8,51 @@ permissions:
   contents: write
 
 jobs:
-  release:
+  windows:
+    name: Windows build
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Tests
-        run: cargo test --locked
-      - name: Build
-        run: cargo build --release --locked
-      - name: Publish the release
-        uses: softprops/action-gh-release@v2
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - uses: actions/upload-artifact@v4
         with:
-          files: target/release/cinder.exe
+          name: windows
+          path: target/release/cinder.exe
+
+  macos:
+    name: macOS build (universal)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked
+      - run: cargo build --release --locked --target aarch64-apple-darwin
+      - run: cargo build --release --locked --target x86_64-apple-darwin
+      - name: Universal binary
+        run: |
+          mkdir -p dist
+          lipo -create -output dist/cinder target/aarch64-apple-darwin/release/cinder target/x86_64-apple-darwin/release/cinder
+          tar -czf cinder-macos.tar.gz -C dist cinder
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: cinder-macos.tar.gz
+
+  publish:
+    name: Publish the release
+    needs: [windows, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            windows/cinder.exe
+            macos/cinder-macos.tar.gz
           generate_release_notes: true

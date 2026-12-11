@@ -5,6 +5,21 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+/// Base data folder and attachment cache folder of the platform.
+#[cfg(windows)]
+fn platform_dirs() -> Result<(PathBuf, PathBuf)> {
+    let appdata = std::env::var_os("APPDATA").context("APPDATA is not set")?;
+    let local = std::env::var_os("LOCALAPPDATA").context("LOCALAPPDATA is not set")?;
+    Ok((PathBuf::from(appdata).join("cinder"), PathBuf::from(local).join("cinder").join("attachments")))
+}
+
+/// Base data folder and attachment cache folder of the platform.
+#[cfg(not(windows))]
+fn platform_dirs() -> Result<(PathBuf, PathBuf)> {
+    let home = PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?);
+    Ok((home.join("Library/Application Support/cinder"), home.join("Library/Caches/cinder/attachments")))
+}
+
 /// Where cinder keeps its files.
 #[derive(Debug, Clone)]
 pub struct Paths {
@@ -30,11 +45,7 @@ impl Paths {
                 let att = root.join("attachments");
                 (root, att)
             }
-            None => {
-                let appdata = std::env::var_os("APPDATA").context("APPDATA is not set")?;
-                let local = std::env::var_os("LOCALAPPDATA").context("LOCALAPPDATA is not set")?;
-                (PathBuf::from(appdata).join("cinder"), PathBuf::from(local).join("cinder").join("attachments"))
-            }
+            None => platform_dirs()?,
         };
         let root = match channel.folder() {
             Some(sub) => base.join(sub),
