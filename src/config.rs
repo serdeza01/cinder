@@ -20,9 +20,11 @@ pub struct Paths {
 impl Paths {
     /// `%APPDATA%\cinder` for config, certificate and message history,
     /// `%LOCALAPPDATA%\cinder\attachments` for the attachment cache.
+    /// Discord PTB and Canary get their own subfolder (`ptb`, `canary`) for
+    /// config and history; the certificate and the attachment cache are shared.
     /// `CINDER_HOME` puts everything in one folder (tests).
-    pub fn resolve() -> Result<Self> {
-        let (root, attachments) = match std::env::var_os("CINDER_HOME") {
+    pub fn resolve(channel: ReleaseChannel) -> Result<Self> {
+        let (base, attachments) = match std::env::var_os("CINDER_HOME") {
             Some(home) => {
                 let root = PathBuf::from(home);
                 let att = root.join("attachments");
@@ -34,9 +36,13 @@ impl Paths {
                 (PathBuf::from(appdata).join("cinder"), PathBuf::from(local).join("cinder").join("attachments"))
             }
         };
+        let root = match channel.folder() {
+            Some(sub) => base.join(sub),
+            None => base.clone(),
+        };
         let paths = Self {
             config: root.join("config.toml"),
-            ca_dir: root.join("ca"),
+            ca_dir: base.join("ca"),
             db: root.join("messages.sqlite"),
             install_state: root.join("install.json"),
             attachments,
@@ -97,12 +103,52 @@ impl Default for ProxyConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum ReleaseChannel {
     Stable,
     Ptb,
     Canary,
+}
+
+impl ReleaseChannel {
+    pub const ALL: [ReleaseChannel; 3] = [ReleaseChannel::Stable, ReleaseChannel::Ptb, ReleaseChannel::Canary];
+
+    /// Subfolder of cinder's data for this channel (none for Stable).
+    pub fn folder(self) -> Option<&'static str> {
+        match self {
+            ReleaseChannel::Stable => None,
+            ReleaseChannel::Ptb => Some("ptb"),
+            ReleaseChannel::Canary => Some("canary"),
+        }
+    }
+
+    /// Name shown to the user.
+    pub fn label(self) -> &'static str {
+        match self {
+            ReleaseChannel::Stable => "Discord",
+            ReleaseChannel::Ptb => "Discord PTB",
+            ReleaseChannel::Canary => "Discord Canary",
+        }
+    }
+
+    /// Value for the `--channel` option.
+    pub fn arg(self) -> &'static str {
+        match self {
+            ReleaseChannel::Stable => "stable",
+            ReleaseChannel::Ptb => "ptb",
+            ReleaseChannel::Canary => "canary",
+        }
+    }
+
+    /// Each channel has its own cinder instance, so its own port.
+    pub fn default_port(self) -> u16 {
+        match self {
+            ReleaseChannel::Stable => 47815,
+            ReleaseChannel::Ptb => 47816,
+            ReleaseChannel::Canary => 47817,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -317,14 +363,24 @@ const HEADER: &str = "\
 ";
 
 impl Config {
-    /// Reads the config, or writes the defaults if it does not exist.
-    pub fn load_or_create(path: &Path) -> Result<Self> {
+    /// Default configuration of a release channel (its own port).
+    pub fn for_channel(channel: ReleaseChannel) -> Self {
+        let mut cfg = Config::default();
+        cfg.proxy.port = channel.default_port();
+        cfg.launcher.channel = channel;
+        cfg
+    }
+
+    /// Reads the config of a channel, or writes its defaults if it does not exist.
+    pub fn load_or_create(path: &Path, channel: ReleaseChannel) -> Result<Self> {
         if path.exists() {
             let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-            let cfg: Config = toml::from_str(&text).with_context(|| format!("invalid config: {}", path.display()))?;
+            let mut cfg: Config =
+                toml::from_str(&text).with_context(|| format!("invalid config: {}", path.display()))?;
+            cfg.launcher.channel = channel;
             Ok(cfg)
         } else {
-            let cfg = Config::default();
+            let cfg = Config::for_channel(channel);
             cfg.save(path)?;
             Ok(cfg)
         }

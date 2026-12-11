@@ -10,9 +10,10 @@ use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuIt
 use tray_icon::{Icon, TrayIconBuilder};
 use windows_sys::Win32::UI::WindowsAndMessaging::{DispatchMessageW, GetMessageW, TranslateMessage, MSG};
 
+use crate::config::{Config, Paths};
 use crate::plugins::{commands, presence};
 use crate::state::App;
-use crate::{install, launcher, ui};
+use crate::{install, launcher, proxy, ui};
 
 const HOW_IT_WORKS: &str = "\
 cinder adds mods to Discord Phoenix.
@@ -83,14 +84,23 @@ fn build_menu(app: &App) -> Result<(Menu, Items)> {
         clear: MenuItem::new("Forget all deleted && edited messages", true, None),
         restart: MenuItem::new("Restart Discord with cinder", true, None),
         folder: MenuItem::new("Open cinder's folder", true, None),
-        autostart: CheckMenuItem::new("Start with Windows", true, install::autostart_enabled(), None),
+        autostart: CheckMenuItem::new(
+            "Start with Windows",
+            true,
+            install::autostart_enabled(cfg.launcher.channel),
+            None,
+        ),
         auto_attach: CheckMenuItem::new("Always open Discord through cinder", true, cfg.general.auto_attach, None),
         help: MenuItem::new("How it works…", true, None),
         uninstall: MenuItem::new("Uninstall cinder…", true, None),
         quit: MenuItem::new("Quit cinder", true, None),
     };
     let menu = Menu::new();
-    let title = MenuItem::new(format!("cinder {} — mods for Discord Phoenix", env!("CARGO_PKG_VERSION")), false, None);
+    let title = MenuItem::new(
+        format!("cinder {} — {} (Phoenix)", env!("CARGO_PKG_VERSION"), cfg.launcher.channel.label()),
+        false,
+        None,
+    );
     menu.append(&title)?;
     menu.append(&PredefinedMenuItem::separator())?;
     menu.append(&items.logger)?;
@@ -162,7 +172,7 @@ fn handle(app: &Arc<App>, rt: &Handle, items: &Items, event: &MenuEvent) -> Next
         let _ = std::process::Command::new("explorer").arg(&app.paths.root).spawn();
     } else if id == items.autostart.id() {
         let on = items.autostart.is_checked();
-        if let Err(e) = install::set_autostart(on) {
+        if let Err(e) = install::set_autostart(app.cfg().launcher.channel, on) {
             ui::error(&format!("Could not change the startup setting: {e:#}"));
         }
     } else if id == items.auto_attach.id() {
@@ -174,16 +184,28 @@ fn handle(app: &Arc<App>, rt: &Handle, items: &Items, event: &MenuEvent) -> Next
         if ui::ask(
             "Uninstall cinder?\n\nDiscord shortcuts and startup will be restored, the local certificate removed, and Discord restarted without cinder.",
         ) {
-            let cfg = app.cfg();
+            // The other Discord channels give their Discord back and exit too.
+            let me = app.cfg().launcher.channel;
+            for channel in install::installed_channels().into_iter().filter(|c| *c != me) {
+                if let Ok(paths) = Paths::resolve(channel) {
+                    let port = Config::load_or_create(&paths.config, channel).map(|c| c.proxy.port);
+                    let token = std::fs::read_to_string(paths.root.join("control.token"));
+                    if let (Ok(port), Ok(token)) = (port, token) {
+                        proxy::send_control(port, token.trim(), "quit");
+                    }
+                }
+            }
             if let Err(e) = launcher::restart_without_cinder(app) {
                 warn!("restarting Discord: {e:#}");
             }
-            if let Err(e) = install::uninstall(&app.paths, &cfg, &app.ca) {
+            if let Err(e) = install::uninstall_everything(&app.ca) {
                 ui::error(&format!("Uninstall failed: {e:#}"));
                 return Next::Continue;
             }
             if ui::ask("Also delete the messages and images kept by cinder?") {
-                let _ = std::fs::remove_dir_all(&app.paths.root);
+                if let Some(base) = app.paths.ca_dir.parent() {
+                    let _ = std::fs::remove_dir_all(base);
+                }
                 if let Some(parent) = app.paths.attachments.parent() {
                     let _ = std::fs::remove_dir_all(parent);
                 }
@@ -207,7 +229,7 @@ pub fn run(app: Arc<App>, rt: Handle) -> Result<()> {
     let (menu, items) = build_menu(&app)?;
     let _tray = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
-        .with_tooltip("cinder — mods for Discord Phoenix")
+        .with_tooltip(format!("cinder — mods for {} (Phoenix)", app.cfg().launcher.channel.label()))
         .with_icon(ember_icon()?)
         .build()?;
 
