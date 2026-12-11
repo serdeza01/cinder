@@ -4,29 +4,32 @@ All notable changes to cinder are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-11
+
+cinder is now open source, with a settings page, three new mods and Discord PTB, Canary and macOS (experimental) support.
+
 ### Added
-- Releases list the SHA-256 of their files (`SHA256SUMS.txt`), and the release workflow can sign `cinder.exe` through SignPath Foundation once it is set up (see `docs/CODE_SIGNING.md`), so that SmartScreen and Smart App Control trust it.
-- cinder is now open source under the Apache License 2.0, with a NOTICE file crediting its creator.
-- Contribution rules: protected `main`, required review and CI, Conventional Commits PR titles (checked), issue templates, security policy, code of conduct, Dependabot.
-- Website for GitHub Pages (`docs/index.html`), and an *official downloads* notice in the README against fake builds.
-- Settings page: **Settings…** in the cinder menu, or `!cinder settings`, opens every mod and every option in your browser (served by cinder on 127.0.0.1, protected by a token). Changes apply right away, and the menu follows.
+- **Settings page**: **Settings…** in the cinder menu, or `!cinder settings`, opens every mod and every option in your browser (served by cinder on 127.0.0.1, protected by a token). Changes apply right away, and the menu follows.
 - `!cinder mods`, `!cinder on <mod>` and `!cinder off <mod>` turn mods on or off from Discord.
-- Quick forget: reply 🗑️ (or `!cinder forget`) to a deleted or edited message to forget it at once. The reply is never sent to Discord; a 🗑️ reply to a normal message is sent as usual.
-- Clean links: tracking parameters (`utm_*`, `fbclid`, YouTube and Spotify `si`…) are removed from the links you send or edit (`!cinder off links` to turn it off).
-- Ghost pings: a deleted message that mentioned you (or `@everyone`) is flagged *👻 ghost ping: you were mentioned*.
-- CI on every pull request: format check, clippy (warnings as errors), tests and release build.
-- `CONTRIBUTING.md`, pull request template and this changelog.
-- Credits to Vencord, and how cinder was built (with Claude Code), in the README.
-- Mutual groups: groups beyond the first 10 are listed in a spoiler you click to show.
-- `!cinder groups` (in a DM) or `!cinder groups @someone` lists every group DM you share with that person.
-- Experimental macOS build (universal binary): menu bar icon, login keychain certificate, LaunchAgent at login. Not tried with Phoenix on a Mac yet.
-- Discord PTB and Canary support: each Discord running Phoenix gets its own cinder (port, settings, history, tray icon, shortcuts and startup entry). The certificate and the attachment cache are shared. The installer sets up every Discord it finds; `--channel ptb` selects one from the command line.
+- **Quick forget**: reply 🗑️ (or `!cinder forget`) to a deleted or edited message to forget it at once. The reply is never sent to Discord; a 🗑️ reply to a normal message is sent as usual.
+- **Clean links**: tracking parameters (`utm_*`, `fbclid`, YouTube and Spotify `si`…) are removed from the links you send or edit (`!cinder off links` to turn it off).
+- **Ghost pings**: a deleted message that mentioned you (or `@everyone`) is flagged *👻 ghost ping: you were mentioned*.
+- **Mutual groups**: groups beyond the first 10 are listed in a spoiler you click to show. `!cinder groups` (in a DM) or `!cinder groups @someone` lists every group DM you share with that person.
+- **Discord PTB and Canary**: each Discord running Phoenix gets its own cinder (port, settings, history, tray icon, shortcuts and startup entry). The certificate and the attachment cache are shared. The installer sets up every Discord it finds; `--channel ptb` selects one from the command line.
+- **macOS (experimental)**: universal binary with a menu bar icon, login keychain certificate and LaunchAgent at login. Not tried with Phoenix on a Mac yet.
+- Releases list the SHA-256 of their files (`SHA256SUMS.txt`), and the release workflow can sign `cinder.exe` through SignPath Foundation once it is set up (see `docs/CODE_SIGNING.md`), so that SmartScreen and Smart App Control trust it.
+- Website for GitHub Pages (`docs/index.html`), and an *official downloads* notice in the README against fake builds.
 
 ### Changed
-- Dependencies updated: tray-icon 0.26, zstd 0.14, webpki-roots 1.0, sysinfo 0.40, rcgen 0.14.
+- Deleted messages are shown in red text again by default (`deleted_style = "ansi"`). The card with a red bar is still available with `deleted_style = "embed"`.
 - The watchdog that restarts Discord through cinder costs about 11 times less CPU: every second it only looks at the owners of windows (0.09 ms instead of 7 ms on a busy computer), and lists every process every 10 seconds.
 - Gateway events are recompressed with faster settings (Phoenix is on the same computer) and no longer copied before being decompressed.
-- Deleted messages are shown in red text again by default (`deleted_style = "ansi"`). The card with a red bar is still available with `deleted_style = "embed"`.
+- Dependencies updated: tray-icon 0.26, zstd 0.14, webpki-roots 1.0, sysinfo 0.40, rcgen 0.14.
+
+### Project
+- cinder is open source under the Apache License 2.0, with a NOTICE file crediting its creator.
+- Contribution rules: protected `main`, required review and CI on Windows and macOS, Conventional Commits PR titles (checked), issue templates, security policy, code of conduct, Dependabot. `CONTRIBUTING.md` explains them.
+- Credits to Vencord, and how cinder was built (with Claude Code), in the README.
 
 ## [0.2.0] - 2026-12-11
 
@@ -54,6 +57,7 @@ All notable changes to cinder are listed here. The format follows [Keep a Change
 - Mutual group DMs in profiles.
 - Forgetting the history with a 🗑️ reaction or `!cinder clear`.
 
-[Unreleased]: https://github.com/serdeza01/cinder/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/serdeza01/cinder/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/serdeza01/cinder/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/serdeza01/cinder/releases/tag/v0.2.0
 [0.1.0]: https://github.com/serdeza01/cinder/commit/e8f8de5
