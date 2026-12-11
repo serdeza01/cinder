@@ -11,7 +11,7 @@ Mods for **Discord Phoenix**, Discord's new native client written in Rust. Think
 
 ## Features
 
-49 mods, in six groups. Turn each one on or off with the buttons in Discord (`/cinder menu`), the cinder menu near the clock, or the settings page.
+50 mods, in six groups. Turn each one on or off with the buttons in Discord (`/cinder menu`), the cinder menu near the clock, or the settings page.
 
 **💬 Messages**
 - **Message logger**: deleted messages stay visible in red, edited ones show their previous versions in grey; ghost pings are flagged 👻.
@@ -44,6 +44,7 @@ Mods for **Discord Phoenix**, Discord's new native client written in Rust. Think
 - **Silent typing**: nobody sees "… is typing" when you type.
 - **NoTrack**: Discord's analytics and crash reports are blocked. **No promotions**: no Nitro offers or Quests.
 - Notifications when **a friend removes you** or you are removed from a group or a server, on **a new login** to your account, for your **keywords**, and for **ghost pings**.
+- **Online alerts**: a notification when people you chose come online (right-click them → Apps → cinder → Online alerts).
 
 **🧪 Extras**
 - **Translate** (right-click a message), **Original images**, **Always animate**, **New server settings** (mute the servers you join), **Voice narrator**, **DeArrow** for YouTube previews.
@@ -56,7 +57,7 @@ Phoenix's menus cannot be changed, but Phoenix shows the apps you added. cinder 
 - **`/cinder menu`** opens a panel: pick a category, click a mod to turn it on or off, plus quick actions (Read all, Forget this chat's history, All options).
 - **`/cinder …`** has the rest: `clear`, `readall`, `snipe` (last deleted message here), `server`, `top` (first message), `tags`, `invite` (friend invite), `spotify` (share your track), `activity`, `reminders`, `settings`, `help`.
 - **Right-click a message → Apps → cinder**: Forget its history, Translate, View raw, Show link previews, **Remind me** (in 1 hour, this evening, tomorrow or when you type: `45m`, `18:30`, `tomorrow 9:00`; at that time a notification and a message only you see bring it back, with a link to it).
-- **Right-click a user → Apps → cinder**: Set my nickname for them, Server permissions, Write a ReviewDB review.
+- **Right-click a user → Apps → cinder**: Set my nickname for them, Server permissions, Write a ReviewDB review, Online alerts.
 
 The old `!cinder …` text commands still work.
 

@@ -5,6 +5,7 @@ All notable changes to cinder are listed here. The format follows [Keep a Change
 ## [Unreleased]
 
 ### Added
+- **Online alerts** (new mod, Privacy & alerts): a notification when someone you chose comes online, with the device (desktop, mobile, web). Choose people with right-click → Apps → cinder → **Online alerts**, or on the settings page. Someone back within 5 minutes is not announced again, nobody more than once every 10 minutes, and nothing while you are in Do not disturb (can be changed).
 - **Reminders**: right-click a message → Apps → cinder → **Remind me**: in 1 hour, 3 hours, this evening, tomorrow morning, or when you type (`45m`, `1h30m`, `18:30`, `tomorrow 9:00`, `2026-12-24 10:00`). At that time a notification and a message only you see, in the chat you are in, bring the message back with a link to it. `/cinder reminders`, the panel and the settings page list them; they survive a restart.
 - **Health** on the settings page: when each mod last did something, how often, and the errors caught. A mod that acts almost every day and stops is flagged ⚠️ (also in `/cinder menu`); when it stopped after an update of Discord, a notification says so. Bug reports include it.
 

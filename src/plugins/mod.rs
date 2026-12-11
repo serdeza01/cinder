@@ -10,6 +10,7 @@ pub mod filters;
 pub mod guilds;
 pub mod message_logger;
 pub mod mutual_groups;
+pub mod online;
 pub mod outgoing;
 pub mod presence;
 pub mod received;
@@ -98,6 +99,7 @@ fn process(app: &Arc<App>, t: &str, raw: &[u8]) -> Result<Option<Vec<Vec<u8>>>> 
             guilds::on_ready(app, raw)?;
             received::on_ready(app, raw)?;
             actions::on_ready(app, raw)?;
+            online::on_ready(app);
             return patch_ready(app, raw);
         }
         "MESSAGE_CREATE"
@@ -196,6 +198,10 @@ fn dispatch(app: &Arc<App>, t: &str, v: &mut Value) -> Result<Action> {
             if t == "PRESENCE_UPDATE" {
                 // Names before they get decorated.
                 received::on_event(app, t, d);
+                online::on_presence(app, d);
+            }
+            if t == "READY_SUPPLEMENTAL" {
+                online::on_supplemental(app, d);
             }
             let changed = presence::decorate_all(app, d) > 0;
             if t == "READY_SUPPLEMENTAL" {

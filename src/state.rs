@@ -53,6 +53,8 @@ pub struct Session {
     pub status: crate::plugins::status::State,
     /// Unread channels, roles, your voice channel (action mods).
     pub actions: crate::plugins::actions::State,
+    /// Watched people's statuses (online alerts).
+    pub online: crate::plugins::online::State,
 }
 
 /// Event to send to Phoenix on the gateway (type, data).

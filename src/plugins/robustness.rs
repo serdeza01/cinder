@@ -402,6 +402,7 @@ fn app_with_every_mod() -> Arc<App> {
         c.local_names.names = vec![format!("{FRIEND}: Bestie")];
         c.text_replace.rules = vec!["hello => hi".into(), "/w(or)ld/ => $1".into()];
         c.tags.tags = vec!["sig: — sent with cinder".into()];
+        c.online_alerts.people = vec![format!("{FRIEND}  # Friend"), OTHER.to_string()];
         c.filters.rules = vec![
             "secret => spoiler".into(),
             "/sp[a]m/ => hide".into(),

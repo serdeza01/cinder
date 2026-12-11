@@ -637,6 +637,25 @@ pub static MODS: &[ModInfo] = &[
         warning: None,
     },
     ModInfo {
+        id: "online-alerts",
+        name: "Online alerts",
+        label: "Tell me when chosen people come online",
+        description: "A notification when someone you chose comes online. Choose them with right-click → Apps → cinder → Online alerts. Someone back within 5 minutes is not announced again.",
+        category: Category::Privacy,
+        aliases: &["online", "friend-online"],
+        get: |c| c.mods.online_alerts,
+        set: |c, on| c.mods.online_alerts = on,
+        options: &[
+            opt(
+                "online_alerts.people",
+                "People, one per line: their user id, then # and a name",
+                OptKind::Lines { placeholder: "123456789012345678  # Alex" },
+            ),
+            opt("online_alerts.quiet_in_dnd", "Not while I'm in Do not disturb", BOOL),
+        ],
+        warning: None,
+    },
+    ModInfo {
         id: "hide-activity",
         name: "Hide my activity",
         label: "Hide what I play or listen to",
