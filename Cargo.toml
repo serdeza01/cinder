@@ -3,6 +3,11 @@ name = "cinder"
 version = "0.2.0"
 edition = "2021"
 description = "Client mod for Discord Phoenix, through a local proxy limited to Discord domains"
+authors = ["serdeza (https://github.com/serdeza01)"]
+license = "Apache-2.0"
+repository = "https://github.com/serdeza01/cinder"
+readme = "README.md"
+keywords = ["discord", "phoenix", "client-mod", "message-logger", "proxy"]
 publish = false
 
 [dependencies]
