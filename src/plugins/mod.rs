@@ -3,6 +3,7 @@
 
 pub mod clean_links;
 pub mod commands;
+pub mod discord_app;
 pub mod message_logger;
 pub mod mutual_groups;
 pub mod outgoing;

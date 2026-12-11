@@ -8,12 +8,12 @@ use std::sync::Arc;
 use anyhow::Result;
 use tokio::runtime::Handle;
 use tracing::{info, warn};
-use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
 use crate::config::{Config, Paths};
 use crate::plugins::commands;
-use crate::settings::{self, web, Mod};
+use crate::settings::{self, web, Category, Mod};
 use crate::state::App;
 use crate::{install, launcher, proxy, ui, update};
 
@@ -35,13 +35,19 @@ Open Discord as usual: cinder starts it for you. Turn each mod on or off from th
 /// Icon: a small ember (orange to red disc).
 fn ember_icon() -> Result<Icon> {
     const SIZE: u32 = 32;
-    let mut rgba = Vec::with_capacity((SIZE * SIZE * 4) as usize);
-    let c = (SIZE as f32 - 1.0) / 2.0;
-    for y in 0..SIZE {
-        for x in 0..SIZE {
+    Ok(Icon::from_rgba(ember_rgba(SIZE), SIZE, SIZE)?)
+}
+
+/// The ember, `size` pixels wide, as RGBA (tray icon, app icon in Discord).
+pub fn ember_rgba(size: u32) -> Vec<u8> {
+    let mut rgba = Vec::with_capacity((size * size * 4) as usize);
+    let scale = size as f32 / 32.0;
+    let c = (size as f32 - 1.0) / 2.0;
+    for y in 0..size {
+        for x in 0..size {
             let dx = x as f32 - c;
-            let dy = y as f32 - c - 1.5;
-            let d = (dx * dx + dy * dy).sqrt() / 14.0;
+            let dy = y as f32 - c - 1.5 * scale;
+            let d = (dx * dx + dy * dy).sqrt() / (14.0 * scale);
             let alpha = ((1.0 - d) * 12.0).clamp(0.0, 1.0);
             let t = d.clamp(0.0, 1.0);
             let r = 255.0;
@@ -50,7 +56,7 @@ fn ember_icon() -> Result<Icon> {
             rgba.extend_from_slice(&[r as u8, g as u8, b as u8, (alpha * 255.0) as u8]);
         }
     }
-    Ok(Icon::from_rgba(rgba, SIZE, SIZE)?)
+    rgba
 }
 
 struct Items {
@@ -80,10 +86,7 @@ fn build_menu(app: &App) -> Result<(Menu, Items)> {
     let (update_text, update_enabled) = update::menu_label(&app.updates.status());
     let items = Items {
         update: MenuItem::new(update_text, update_enabled, None),
-        mods: Mod::ALL
-            .iter()
-            .map(|m| (*m, CheckMenuItem::new(menu_text(m.label()), true, m.is_on(&cfg), None)))
-            .collect(),
+        mods: Mod::all().map(|m| (m, CheckMenuItem::new(menu_text(m.label()), true, m.is_on(&cfg), None))).collect(),
         settings: MenuItem::new("Settings…", true, None),
         clear: MenuItem::new("Forget all deleted && edited messages", true, None),
         restart: MenuItem::new("Restart Discord with cinder", true, None),
@@ -103,8 +106,18 @@ fn build_menu(app: &App) -> Result<(Menu, Items)> {
     menu.append(&title)?;
     menu.append(&items.update)?;
     menu.append(&PredefinedMenuItem::separator())?;
-    for (_, item) in &items.mods {
-        menu.append(item)?;
+    // One submenu per category: there are too many mods for one menu.
+    for category in Category::ALL {
+        let entries: Vec<&CheckMenuItem> =
+            items.mods.iter().filter(|(m, _)| m.info().category == category).map(|(_, item)| item).collect();
+        if entries.is_empty() {
+            continue;
+        }
+        let submenu = Submenu::new(menu_text(&format!("{} {}", category.emoji(), category.label())), true);
+        for item in entries {
+            submenu.append(item)?;
+        }
+        menu.append(&submenu)?;
     }
     menu.append(&items.settings)?;
     menu.append(&PredefinedMenuItem::separator())?;

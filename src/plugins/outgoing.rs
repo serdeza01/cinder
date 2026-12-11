@@ -60,11 +60,11 @@ mod tests {
         let app = App::for_tests();
         let plain = Bytes::from(r#"{"content":"hello"}"#);
         assert_eq!(rewrite(&app, &json_headers(), plain.clone()), plain);
-        settings::set_mod(&app, Mod::CleanLinks, false);
+        settings::set_mod(&app, Mod::find("links").unwrap(), false);
         let tracked = Bytes::from(r#"{"content":"https://youtu.be/a?si=b"}"#);
         assert_eq!(rewrite(&app, &json_headers(), tracked.clone()), tracked);
         // Not JSON (files sent directly): untouched.
-        settings::set_mod(&app, Mod::CleanLinks, true);
+        settings::set_mod(&app, Mod::find("links").unwrap(), true);
         assert_eq!(rewrite(&app, &HeaderMap::new(), tracked.clone()), tracked);
     }
 }
