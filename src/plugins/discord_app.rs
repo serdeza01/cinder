@@ -662,7 +662,9 @@ async fn respond(app: &Arc<App>, payload: &Value) -> Reply {
                     _ => Reply::Message(home(app, None)),
                 }
             }
-            MESSAGE_COMMAND => {
+            // Right-click a message or a user: told apart by their names, so
+            // that a command can't end up under the other kind.
+            MESSAGE_COMMAND | USER_COMMAND => {
                 let target = snowflake(&data["target_id"]).unwrap_or_default();
                 match data["name"].as_str().unwrap_or_default() {
                     FORGET_MESSAGE => Reply::Message(View::text(match commands::forget_message(app, target) {
@@ -723,12 +725,6 @@ async fn respond(app: &Arc<App>, payload: &Value) -> Reply {
                             }
                         }
                     }
-                    other => Reply::Message(View::text(format!("Unknown action: {other}"))),
-                }
-            }
-            USER_COMMAND => {
-                let target = snowflake(&data["target_id"]).unwrap_or_default();
-                match data["name"].as_str().unwrap_or_default() {
                     PERMISSIONS => {
                         let guild = snowflake(&payload["guild_id"]);
                         let member = &data["resolved"]["members"][target.to_string()];
@@ -782,7 +778,6 @@ async fn respond(app: &Arc<App>, payload: &Value) -> Reply {
     }
 }
 
-/// A window was filled in.
 /// The text typed in a field of a submitted window.
 fn modal_value(data: &Value, field: &str) -> String {
     data["components"]
@@ -797,6 +792,7 @@ fn modal_value(data: &Value, field: &str) -> String {
         .to_string()
 }
 
+/// A window was filled in.
 fn modal_submit(app: &Arc<App>, data: &Value) -> Reply {
     let custom_id = data["custom_id"].as_str().unwrap_or_default();
     let value = |field: &str| modal_value(data, field);
@@ -1071,6 +1067,38 @@ mod tests {
         scopes::set(&app, 5, "Test", "logger", true);
         assert!(here_view(&app, Some(5), 9, false).content.contains("⛔"));
         assert!(!here_view(&app, Some(5), 9, true).content.contains("⛔"), "the channel has its own list");
+    }
+
+    /// Every entry of the right-click menus gets its own answer (not "Unknown
+    /// action"), whatever kind of command it is. Without Discord's headers,
+    /// the ones that call the API fail at once: nothing goes out.
+    #[test]
+    fn every_right_click_command_is_answered() {
+        let app = App::for_tests();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        for cmd in commands().iter().filter(|c| c["type"] != CHAT_INPUT) {
+            let name = cmd["name"].as_str().unwrap();
+            let payload = json!({
+                "type": APPLICATION_COMMAND,
+                "application_id": APP_ID.to_string(),
+                "channel_id": "7",
+                "guild_id": "5",
+                "data": {
+                    "type": cmd["type"],
+                    "name": name,
+                    "target_id": "42",
+                    "resolved": {
+                        "messages": { "42": { "id": "42", "channel_id": "7", "content": "hi", "author": { "id": "3" } } },
+                        "users": { "42": { "id": "42", "username": "friend" } },
+                    },
+                },
+            });
+            let answer = match rt.block_on(respond(&app, &payload)) {
+                Reply::Message(view) | Reply::Update(view) => view.content,
+                Reply::Modal { title, .. } => title,
+            };
+            assert!(!answer.starts_with("Unknown action"), "{name}: {answer}");
+        }
     }
 
     #[test]

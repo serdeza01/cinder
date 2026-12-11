@@ -4,6 +4,9 @@ All notable changes to cinder are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+### Fixed
+- Right-click someone → Apps → cinder → **Write a ReviewDB review** answered “Unknown action” instead of opening the review window.
+
 ## [0.6.0] - 2026-12-11
 
 Safe mode, per-server settings, message filters, and the history on the settings page.
