@@ -202,6 +202,20 @@ impl Store {
         Ok(Some((stored, had_edits)))
     }
 
+    /// Messages kept for their history: (deleted, edited and not deleted).
+    pub fn counts(&self) -> Result<(u64, u64)> {
+        let conn = self.conn.lock().unwrap();
+        let deleted: i64 =
+            conn.query_row("SELECT COUNT(*) FROM messages WHERE deleted_at IS NOT NULL", [], |r| r.get(0))?;
+        let edited: i64 = conn.query_row(
+            "SELECT COUNT(DISTINCT e.message_id) FROM edits e JOIN messages m ON m.id = e.message_id \
+             WHERE m.deleted_at IS NULL",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok((deleted as u64, edited as u64))
+    }
+
     /// Group DMs whose name shown in Phoenix was changed (typing) and not yet
     /// restored: used to fix the display after a crash.
     pub fn set_group_renamed(&self, channel_id: u64, renamed: bool) -> Result<()> {

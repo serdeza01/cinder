@@ -1,7 +1,9 @@
 name: PR title
 
 on:
-  pull_request_target:
+  # `pull_request` (not `pull_request_target`): the check only reads the
+  # title, so it needs no write access, even for pull requests from forks.
+  pull_request:
     types: [opened, edited, synchronize, reopened]
 
 permissions:
