@@ -11,21 +11,59 @@ Mods for **Discord Phoenix**, Discord's new native client written in Rust. Think
 
 ## Features
 
-| Mod | What it does |
-| --- | --- |
-| **Message logger** | Deleted messages stay visible, in red. Edited messages show their previous versions in small grey text above them. Deleted messages that mentioned you are flagged *👻 ghost ping*. |
-| **Deleted attachments** | Images and files of deleted messages stay visible (kept in a local cache), and deleted images are tinted red. |
-| **Silent typing** | Nobody sees "… is typing" when you type, in servers or DMs. |
-| **Typing indicator** | "✍️ typing…" appears in your DM list when someone is typing to you, and ✍️ before the name of a group DM where someone is typing. |
-| **Device indicators** | 💻 desktop, 📱 mobile, 🌐 web, 🎮 console right after people's names (messages, DM list, member list). |
-| **Mutual groups** | Profiles list the group DMs you share with that person, as clickable links, at the end of their bio: the first 10, the others behind a spoiler you click to show. `!cinder groups` in a DM (or `!cinder groups @someone`) lists them all in the chat. |
-| **Clean links** | Tracking parameters (`utm_*`, `fbclid`, YouTube and Spotify `si`, X `s`/`t`…) are removed from the links you send or edit, like Vencord's ClearURLs. Only the link changes. |
+48 mods, in six groups. Turn each one on or off with the buttons in Discord (`/cinder menu`), the cinder menu near the clock, or the settings page.
+
+**💬 Messages**
+- **Message logger**: deleted messages stay visible in red, edited ones show their previous versions in grey; ghost pings are flagged 👻.
+- **Deleted attachments**: images and files of deleted messages stay visible, tinted red.
+- **Hide blocked people**: their messages disappear completely.
+- **Show likely spam** and **Reveal spoilers**.
+- **Message link previews**: a link to a Discord message shows a preview of it.
+- **Fix missing replies**: replies and @mentions Phoenix could not load are loaded from Discord.
+
+**✏️ Sending messages**
+- **Clean links**: trackers (`utm_*`, `fbclid`, YouTube and Spotify `si`…) are removed from the links you send.
+- **Send timestamps**: `[18:30]`, `[24/12 18:30]` or `[in 2h]` become timestamps everyone sees in their own time zone.
+- **Tags**: `;;name` inserts a text you saved.
+- **Text replace**: your own `find => replace` rules (or `/regex/`).
+- **No reply ping**, **Unindent code**, **Anonymous file names**.
+- **Fake Nitro**: emojis and stickers you cannot use are sent as images.
+
+**👤 People & profiles**
+- **Typing indicator** in your DM list, **Device icons** (💻 📱 🌐 🎮) after names, **Mutual groups** in profiles.
+- **Local nicknames**: your own nickname for someone, only you see it (right-click them → Apps → cinder).
+- **Show usernames** ("Nick (username)"), **Owner crown** 👑, **Timeout duration** ⏳.
+- Profiles show the **voice channel** someone is in and the **names they used before**.
+- **No profile themes**, or the colors Vencord users hide in their bio (**Fake profile themes**), **USRBG banners**, **ReviewDB** reviews.
+
+**🎮 Status & activity**
+- **Hide my activity** (games, music, streams), **Custom activity** (`/cinder activity`), **Do not disturb in game**, **Never idle**, **Music presence** (Last.fm, ListenBrainz).
+
+**🛡️ Privacy & alerts**
+- **Silent typing**: nobody sees "… is typing" when you type.
+- **NoTrack**: Discord's analytics and crash reports are blocked. **No promotions**: no Nitro offers or Quests.
+- Notifications when **a friend removes you** or you are removed from a group or a server, on **a new login** to your account, for your **keywords**, and for **ghost pings**.
+
+**🧪 Extras**
+- **Translate** (right-click a message), **Original images**, **Always animate**, **New server settings** (mute the servers you join), **Voice narrator**, **DeArrow** for YouTube previews.
+- **Show hidden channels** and **Experiments** (off by default: they go further against Discord's rules).
+
+### Buttons in Discord
+
+Phoenix's menus cannot be changed, but Phoenix shows the apps you added. cinder adds its own app, answered by cinder itself on your computer (nothing goes to Discord):
+
+- **`/cinder menu`** opens a panel: pick a category, click a mod to turn it on or off, plus quick actions (Read all, Forget this chat's history, All options).
+- **`/cinder …`** has the rest: `clear`, `readall`, `snipe` (last deleted message here), `server`, `top` (first message), `tags`, `invite` (friend invite), `spotify` (share your track), `activity`, `settings`, `help`.
+- **Right-click a message → Apps → cinder**: Forget its history, Translate, View raw, Show link previews.
+- **Right-click a user → Apps → cinder**: Set my nickname for them, Server permissions.
+
+The old `!cinder …` text commands still work.
 
 ### Turning mods on or off
 
-- **Settings page**: click **Settings…** in the cinder menu (or type `!cinder settings` in Discord). It opens in your browser, served by cinder on your own computer, with every mod and every option. Changes apply right away.
-- **In Discord**: `!cinder mods` lists the mods, `!cinder off typing` or `!cinder on typing` switches one (`logger`, `attachments`, `silent-typing`, `typing`, `devices`, `groups`, `links`).
-- **Cinder menu**: near the clock on Windows, in the menu bar on macOS.
+- **In Discord**: `/cinder menu`.
+- **Settings page**: click **Settings…** in the cinder menu (or `/cinder settings`). Every mod and option, grouped by category, with a search box, and a search over the deleted and edited messages cinder kept. Changes apply right away.
+- **Cinder menu**: near the clock on Windows, in the menu bar on macOS, one submenu per category.
 
 ### Forgetting the history
 

@@ -366,7 +366,7 @@ pub fn patch_profile(app: &App, user_id: u64, body: &[u8]) -> Result<Option<Vec<
 }
 
 /// Only adds text to an existing object, to keep the structure Phoenix expects.
-fn append_bio(target: Option<&mut Value>, block: &str) -> bool {
+pub fn append_bio(target: Option<&mut Value>, block: &str) -> bool {
     let Some(Value::Object(obj)) = target else { return false };
     let new_bio = match obj.get("bio") {
         Some(Value::String(bio)) if !bio.trim().is_empty() => format!("{bio}\n\n{block}"),

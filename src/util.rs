@@ -93,6 +93,16 @@ pub fn hidden_command(program: &str) -> std::process::Command {
     cmd
 }
 
+/// Encodes a value for a URL query (`a b&c` → `a%20b%26c`).
+pub fn url_encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
 /// Opens an address in the default browser.
 pub fn open_url(url: &str) {
     #[cfg(windows)]

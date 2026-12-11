@@ -1,4 +1,8 @@
+//! Names and device indicators.
+//!
 //! Device indicators (desktop / mobile / web / console), like PlatformIndicators.
+//! Names can also get your local nickname for someone, their username, the
+//! server owner's crown and the time left of a timeout.
 //!
 //! Phoenix has no spot for an icon: depending on the config, icons are added
 //! right after the name (`global_name` of the user objects sent to Phoenix)
@@ -12,7 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
-use crate::config::PlatformIndicatorsConfig;
+use crate::config::Config;
 use crate::state::{App, Session};
 use crate::util::snowflake;
 
@@ -58,9 +62,102 @@ fn remember_user(s: &mut Session, user: &Value) {
     }
 }
 
-/// Adds the icons after the display name (`global_name`, or `username`).
-fn decorate_user_name(user: &mut Value, icons: &str) -> bool {
-    if icons.is_empty() {
+/// What is shown with someone's name.
+#[derive(Debug, Default, PartialEq)]
+pub struct Decor {
+    /// Your local nickname for them, shown instead of their name.
+    replace: Option<String>,
+    /// Added after the name (with a leading space).
+    suffix: String,
+}
+
+impl Decor {
+    fn is_empty(&self) -> bool {
+        self.replace.is_none() && self.suffix.is_empty()
+    }
+}
+
+/// Local nicknames from the settings (`user id: nickname`).
+pub fn local_nickname(cfg: &Config, user: u64) -> Option<String> {
+    if !cfg.mods.local_nicknames {
+        return None;
+    }
+    cfg.local_names.names.iter().find_map(|line| {
+        let (id, name) = line.split_once(':')?;
+        (id.trim().parse::<u64>().ok()? == user).then(|| name.trim().to_string()).filter(|n| !n.is_empty())
+    })
+}
+
+/// "2h", "15m" or "40s".
+fn short_duration(secs: i64) -> String {
+    match secs {
+        s if s >= 86_400 => format!("{}d", s / 86_400),
+        s if s >= 3600 => format!("{}h", s / 3600),
+        s if s >= 60 => format!("{}m", s / 60),
+        s => format!("{s}s"),
+    }
+}
+
+/// Everything added to `uid`'s name, in this order: their username, the
+/// crown, a timeout, device icons. `member` is their server member object.
+fn decor_for(
+    cfg: &Config,
+    s: &Session,
+    uid: u64,
+    user: &Value,
+    guild: Option<u64>,
+    member: Option<&Value>,
+    icons: &str,
+) -> Decor {
+    let replace = local_nickname(cfg, uid);
+    let mut parts: Vec<String> = Vec::new();
+    if cfg.mods.show_usernames {
+        let known = s.users_full.get(&uid);
+        let username = user["username"].as_str().or_else(|| known.and_then(|u| u["username"].as_str()));
+        if let Some(username) = username {
+            let shown = replace
+                .as_deref()
+                .or_else(|| member.and_then(|m| m["nick"].as_str()).filter(|n| !n.is_empty()))
+                .or_else(|| user["global_name"].as_str())
+                .or_else(|| known.and_then(|u| u["global_name"].as_str()))
+                .unwrap_or(username);
+            if !shown.eq_ignore_ascii_case(username) {
+                parts.push(format!("({username})"));
+            }
+        }
+    }
+    if cfg.mods.owner_crown && guild.and_then(|g| s.guilds.by_id.get(&g)).and_then(|g| g.owner_id) == Some(uid) {
+        parts.push("👑".to_string());
+    }
+    if cfg.mods.timeout_duration {
+        let until = member
+            .and_then(|m| m["communication_disabled_until"].as_str())
+            .and_then(|t| time::OffsetDateTime::parse(t, &time::format_description::well_known::Rfc3339).ok());
+        if let Some(until) = until {
+            let left = (until - time::OffsetDateTime::now_utc()).whole_seconds();
+            if left > 0 {
+                parts.push(format!("⏳{}", short_duration(left)));
+            }
+        }
+    }
+    if cfg.platform_indicators.on_name() && !icons.is_empty() {
+        parts.push(icons.to_string());
+    }
+    Decor { replace, suffix: if parts.is_empty() { String::new() } else { format!(" {}", parts.join(" ")) } }
+}
+
+/// Does any mod change names?
+fn names_decorated(cfg: &Config) -> bool {
+    cfg.platform_indicators.on_name()
+        || cfg.mods.show_usernames
+        || cfg.mods.owner_crown
+        || cfg.mods.timeout_duration
+        || (cfg.mods.local_nicknames && !cfg.local_names.names.is_empty())
+}
+
+/// Applies a decoration to the display name (`global_name`, or `username`).
+fn decorate_user_name(user: &mut Value, decor: &Decor) -> bool {
+    if decor.is_empty() {
         return false;
     }
     let base = user["global_name"]
@@ -69,7 +166,19 @@ fn decorate_user_name(user: &mut Value, icons: &str) -> bool {
         .or_else(|| user["username"].as_str())
         .map(str::to_string);
     let Some(base) = base else { return false };
-    user["global_name"] = Value::String(format!("{base} {icons}"));
+    let name = decor.replace.clone().unwrap_or(base);
+    user["global_name"] = Value::String(format!("{name}{}", decor.suffix));
+    true
+}
+
+/// Same for a server nickname, if there is one.
+fn decorate_nick(member: &mut Value, decor: &Decor) -> bool {
+    let Some(nick) = member["nick"].as_str().filter(|n| !n.is_empty()).map(str::to_string) else { return false };
+    if decor.is_empty() {
+        return false;
+    }
+    let name = decor.replace.clone().unwrap_or(nick);
+    member["nick"] = Value::String(format!("{name}{}", decor.suffix));
     true
 }
 
@@ -121,7 +230,7 @@ pub fn is_typing_in_dm(s: &Session, user: u64) -> bool {
 }
 
 /// Decorates a presence (object with `status` and `client_status`).
-fn handle_presence(s: &mut Session, cfg: &PlatformIndicatorsConfig, p: &mut Value) -> bool {
+fn handle_presence(s: &mut Session, cfg: &Config, p: &mut Value, guild: Option<u64>) -> bool {
     let Some(uid) = presence_user_id(p) else { return false };
     if Some(uid) == s.self_id {
         return false;
@@ -131,7 +240,7 @@ fn handle_presence(s: &mut Session, cfg: &PlatformIndicatorsConfig, p: &mut Valu
     let icons = presence_icons(p);
     let mut changed = false;
 
-    if cfg.on_name() && p.get("user").is_some_and(Value::is_object) {
+    if names_decorated(cfg) && p.get("user").is_some_and(Value::is_object) {
         // Partial user object ({id}): complete it with the known copy so
         // that Phoenix also gets the name (with or without icons).
         if p["user"].get("username").is_none() {
@@ -140,10 +249,11 @@ fn handle_presence(s: &mut Session, cfg: &PlatformIndicatorsConfig, p: &mut Valu
                 changed = true;
             }
         }
-        changed |= decorate_user_name(&mut p["user"], &icons);
+        let decor = decor_for(cfg, s, uid, &p["user"], guild, None, &icons);
+        changed |= decorate_user_name(&mut p["user"], &decor);
     }
     let typing = is_typing_in_dm(s, uid);
-    let status_icons = if cfg.on_status() { icons.as_str() } else { "" };
+    let status_icons = if cfg.platform_indicators.on_status() { icons.as_str() } else { "" };
     changed |= decorate_status(p, typing, status_icons);
     changed
 }
@@ -160,32 +270,31 @@ fn is_member(v: &Value) -> bool {
     })
 }
 
-fn walk(s: &mut Session, cfg: &PlatformIndicatorsConfig, v: &mut Value) -> usize {
+fn walk(s: &mut Session, cfg: &Config, v: &mut Value, guild: Option<u64>) -> usize {
     if is_presence(v) {
-        return usize::from(handle_presence(s, cfg, v));
+        return usize::from(handle_presence(s, cfg, v, guild));
     }
     if is_member(v) {
         // Member list item: its presence first, then its name.
         remember_user(s, &v["user"]);
-        let mut n = walk(s, cfg, &mut v["presence"]);
+        let mut n = walk(s, cfg, &mut v["presence"], guild);
         let Some(uid) = snowflake(&v["user"]["id"]) else { return n };
-        if Some(uid) == s.self_id || !cfg.on_name() {
+        if Some(uid) == s.self_id || !names_decorated(cfg) {
             return n;
         }
         let icons = icons_for(s, uid);
-        if decorate_user_name(&mut v["user"], &icons) {
+        let decor = decor_for(cfg, s, uid, &v["user"], guild, Some(&*v), &icons);
+        if decorate_user_name(&mut v["user"], &decor) {
             n += 1;
         }
-        if let Some(nick) = v["nick"].as_str().filter(|n| !n.is_empty()).map(str::to_string) {
-            if !icons.is_empty() {
-                v["nick"] = Value::String(format!("{nick} {icons}"));
-            }
+        if decorate_nick(v, &decor) {
+            n += 1;
         }
         return n;
     }
     match v {
-        Value::Object(obj) => obj.values_mut().map(|c| walk(s, cfg, c)).sum(),
-        Value::Array(list) => list.iter_mut().map(|c| walk(s, cfg, c)).sum(),
+        Value::Object(obj) => obj.values_mut().map(|c| walk(s, cfg, c, guild)).sum(),
+        Value::Array(list) => list.iter_mut().map(|c| walk(s, cfg, c, guild)).sum(),
         _ => 0,
     }
 }
@@ -193,15 +302,15 @@ fn walk(s: &mut Session, cfg: &PlatformIndicatorsConfig, v: &mut Value) -> usize
 /// Walks an event, remembers and decorates every presence and member.
 /// Returns the number of changed items.
 pub fn decorate_all(app: &App, v: &mut Value) -> usize {
+    let guild = snowflake(&v["guild_id"]);
     let mut s = app.session.lock().unwrap();
-    walk(&mut s, &app.cfg().platform_indicators, v)
+    walk(&mut s, &app.cfg(), v, guild)
 }
 
 /// Author of a message (and their server nickname): icons after the name.
 pub fn decorate_message_author(app: &App, msg: &mut Value) -> bool {
-    let cfg = app.cfg().platform_indicators.clone();
-    let cfg = &cfg;
-    if !cfg.on_name() {
+    let cfg = app.cfg();
+    if !names_decorated(&cfg) {
         return false;
     }
     let mut s = app.session.lock().unwrap();
@@ -211,13 +320,12 @@ pub fn decorate_message_author(app: &App, msg: &mut Value) -> bool {
     }
     remember_user(&mut s, &msg["author"]);
     let icons = icons_for(&s, uid);
-    if icons.is_empty() {
-        return false;
-    }
-    let mut changed = decorate_user_name(&mut msg["author"], &icons);
-    if let Some(nick) = msg["member"]["nick"].as_str().filter(|n| !n.is_empty()).map(str::to_string) {
-        msg["member"]["nick"] = Value::String(format!("{nick} {icons}"));
-        changed = true;
+    let guild = snowflake(&msg["guild_id"]);
+    let member = msg.get("member").filter(|m| m.is_object()).cloned();
+    let decor = decor_for(&cfg, &s, uid, &msg["author"], guild, member.as_ref(), &icons);
+    let mut changed = decorate_user_name(&mut msg["author"], &decor);
+    if msg["member"].is_object() {
+        changed |= decorate_nick(&mut msg["member"], &decor);
     }
     changed
 }
@@ -236,8 +344,7 @@ pub fn remember_recipients(app: &App, channels: &[Value]) {
 
 /// Presence to send to Phoenix for `user` (name with icons, status, typing).
 pub fn presence_event(app: &App, user: u64) -> Value {
-    let cfg = app.cfg().platform_indicators.clone();
-    let cfg = &cfg;
+    let cfg = app.cfg();
     let s = app.session.lock().unwrap();
     let typing = is_typing_in_dm(&s, user);
     let known = s.presences.get(&user);
@@ -257,10 +364,9 @@ pub fn presence_event(app: &App, user: u64) -> Value {
         }),
     };
     let icons = presence_icons(&p);
-    if cfg.on_name() {
-        decorate_user_name(&mut p["user"], &icons);
-    }
-    decorate_status(&mut p, typing, if cfg.on_status() { &icons } else { "" });
+    let decor = decor_for(&cfg, &s, user, &p["user"], None, None, &icons);
+    decorate_user_name(&mut p["user"], &decor);
+    decorate_status(&mut p, typing, if cfg.platform_indicators.on_status() { &icons } else { "" });
     p
 }
 
@@ -268,7 +374,7 @@ pub fn presence_event(app: &App, user: u64) -> Value {
 /// user object is known: without this, the DM list would only get icons on
 /// each person's next status change.
 pub fn sync_names(app: &App) {
-    if app.cfg().platform_indicators.on_name() {
+    if names_decorated(&app.cfg()) {
         push_names(app);
     }
 }
@@ -283,14 +389,29 @@ fn push_names(app: &App) {
     if app.injector.lock().unwrap().is_none() {
         return;
     }
+    let cfg = app.cfg();
     let users: Vec<u64> = {
         let s = app.session.lock().unwrap();
-        s.presences
+        let mut users: Vec<u64> = s
+            .presences
             .iter()
-            .filter(|(id, p)| !presence_icons(p).is_empty() && s.users_full.contains_key(id))
+            .filter(|(id, p)| {
+                s.users_full.get(id).is_some_and(|u| {
+                    !presence_icons(p).is_empty() || !decor_for(&cfg, &s, **id, u, None, None, "").is_empty()
+                })
+            })
             .map(|(id, _)| *id)
             .take(SYNC_LIMIT)
-            .collect()
+            .collect();
+        // Local nicknames also apply to people who are offline.
+        for line in &cfg.local_names.names {
+            if let Some(id) = line.split_once(':').and_then(|(id, _)| id.trim().parse::<u64>().ok()) {
+                if cfg.mods.local_nicknames && s.users_full.contains_key(&id) && !users.contains(&id) {
+                    users.push(id);
+                }
+            }
+        }
+        users
     };
     for user in &users {
         app.inject("PRESENCE_UPDATE", presence_event(app, *user));
@@ -305,8 +426,12 @@ mod tests {
     use super::*;
     use crate::config::PlatformStyle;
 
-    fn cfg(style: PlatformStyle) -> PlatformIndicatorsConfig {
-        PlatformIndicatorsConfig { enabled: true, style }
+    fn cfg(style: PlatformStyle) -> Config {
+        let mut c = Config::default();
+        c.platform_indicators.enabled = true;
+        c.platform_indicators.style = style;
+        c.mods.timeout_duration = false;
+        c
     }
 
     #[test]
@@ -316,7 +441,7 @@ mod tests {
             "user": {"id": "2", "username": "caca", "global_name": "Cacaplyn"},
             "status": "online", "client_status": {"mobile": "online"}, "activities": []
         });
-        assert!(handle_presence(&mut s, &cfg(PlatformStyle::Name), &mut p));
+        assert!(handle_presence(&mut s, &cfg(PlatformStyle::Name), &mut p, None));
         assert_eq!(p["user"]["global_name"], "Cacaplyn 📱");
         assert!(p["activities"].as_array().unwrap().is_empty());
         // The kept copy stays clean.
@@ -328,12 +453,12 @@ mod tests {
         let mut s = Session::default();
         s.users_full.insert(2, json!({"id": "2", "username": "rick", "global_name": null}));
         let mut p = json!({"user": {"id": "2"}, "status": "offline", "client_status": {}, "activities": []});
-        assert!(handle_presence(&mut s, &cfg(PlatformStyle::Name), &mut p));
+        assert!(handle_presence(&mut s, &cfg(PlatformStyle::Name), &mut p, None));
         assert_eq!(p["user"]["username"], "rick");
         assert!(p["user"]["global_name"].is_null());
 
         let mut p = json!({"user": {"id": "2"}, "status": "dnd", "client_status": {"desktop": "dnd", "web": "dnd"}, "activities": []});
-        handle_presence(&mut s, &cfg(PlatformStyle::Name), &mut p);
+        handle_presence(&mut s, &cfg(PlatformStyle::Name), &mut p, None);
         assert_eq!(p["user"]["global_name"], "rick 💻🌐");
     }
 
@@ -345,7 +470,7 @@ mod tests {
             "client_status": {"mobile": "online", "desktop": "idle"},
             "activities": [{"type": 4, "name": "Custom Status", "state": "Robux shop in bio"}]
         });
-        handle_presence(&mut s, &cfg(PlatformStyle::Status), &mut p);
+        handle_presence(&mut s, &cfg(PlatformStyle::Status), &mut p, None);
         assert_eq!(p["activities"][0]["state"], "💻📱 Robux shop in bio");
     }
 

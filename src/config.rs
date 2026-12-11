@@ -87,6 +87,20 @@ pub struct Config {
     pub mutual_groups: MutualGroupsConfig,
     pub clean_links: CleanLinksConfig,
     pub updates: UpdatesConfig,
+    pub mods: ModsConfig,
+    pub text_replace: TextReplaceConfig,
+    pub timestamps: TimestampsConfig,
+    pub tags: TagsConfig,
+    pub fake_nitro: FakeNitroConfig,
+    pub local_names: LocalNamesConfig,
+    pub keywords: KeywordsConfig,
+    pub activity: ActivityConfig,
+    pub rpc: RpcConfig,
+    pub dnd: DndConfig,
+    pub music: MusicConfig,
+    pub new_server: NewServerConfig,
+    pub translate: TranslateConfig,
+    pub narrator: NarratorConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -398,6 +412,311 @@ pub struct UpdatesConfig {
 impl Default for UpdatesConfig {
     fn default() -> Self {
         Self { check: true, auto_install: true }
+    }
+}
+
+/// On/off switches of the mods that have no options of their own (their
+/// options, when they have some, have their own section).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ModsConfig {
+    /// Replies don't mention the author of the replied message.
+    pub no_reply_mention: bool,
+    /// Your find → replace rules ([text_replace]).
+    pub text_replace: bool,
+    /// Removes the common indentation of code blocks you send.
+    pub unindent: bool,
+    /// `[18:30]` becomes a timestamp everyone sees in their own time zone.
+    pub send_timestamps: bool,
+    /// Gives random names to the files you send.
+    pub anonymise_files: bool,
+    /// `;;name` becomes the text saved under that name ([tags]).
+    pub tags: bool,
+    /// Emojis and stickers you cannot use are sent as images ([fake_nitro]).
+    pub fake_nitro: bool,
+    /// Notification when a friend removes you, or you are removed from a group or a server.
+    pub relationship_notifier: bool,
+    /// Notification when your account logs in on a new device.
+    pub new_session_alerts: bool,
+    /// Messages of people you blocked disappear completely.
+    pub no_blocked_messages: bool,
+    /// Shows messages Discord hides as coming from likely spammers.
+    pub show_likely_spam: bool,
+    /// Names show the username too: "Nick (username)".
+    pub show_usernames: bool,
+    /// 👑 after the name of the server owner.
+    pub owner_crown: bool,
+    /// ⏳ and the time left after the name of people in timeout.
+    pub timeout_duration: bool,
+    /// Spoilers are shown right away.
+    pub reveal_spoilers: bool,
+    /// Removes the Nitro colors of other people's profiles.
+    pub no_profile_themes: bool,
+    /// Your own nicknames for people ([local_names]).
+    pub local_nicknames: bool,
+    /// Shows the profile colors hidden in bios by Vencord's FakeProfileThemes.
+    pub fake_profile_themes: bool,
+    /// A link to a message shows a preview of it.
+    pub message_link_embeds: bool,
+    /// Loads replied messages and mentioned users Phoenix could not show.
+    pub fix_missing: bool,
+    /// Profiles show the voice channel the person is in.
+    pub voice_in_profile: bool,
+    /// Notification when a message contains one of your keywords ([keywords]).
+    pub keyword_alerts: bool,
+    /// Profiles show the names someone used before.
+    pub name_history: bool,
+    /// Notification when someone mentions you and deletes the message.
+    pub ghost_ping_alerts: bool,
+    /// Hides some of your activities from others ([activity]).
+    pub hide_activity: bool,
+    /// Shows an activity of your choice ([rpc]).
+    pub custom_rpc: bool,
+    /// Do not disturb while you play ([dnd]).
+    pub auto_dnd: bool,
+    /// Discord does not set you idle by itself.
+    pub never_idle: bool,
+    /// What you listen to on Last.fm or ListenBrainz ([music]).
+    pub music_presence: bool,
+    /// Blocks Discord's analytics ("science") and crash reports (Sentry).
+    pub no_track: bool,
+    /// Hides Nitro offers and Quests promotions.
+    pub block_promotions: bool,
+    /// Images load in their original quality.
+    pub original_images: bool,
+    /// Animated avatars and icons always move.
+    pub always_animate: bool,
+    /// Settings applied to servers you join ([new_server]).
+    pub new_server_settings: bool,
+    /// A voice reads who joins or leaves your voice channel.
+    pub vc_narrator: bool,
+    /// Translate messages from the right-click menu ([translate]).
+    pub translate: bool,
+    /// YouTube embeds get DeArrow's title and thumbnail.
+    pub dearrow: bool,
+    /// Profiles without a banner get their USRBG banner.
+    pub usrbg: bool,
+    /// Profiles show their ReviewDB reviews.
+    pub review_db: bool,
+    /// Channels you cannot see are listed with a lock.
+    pub show_hidden_channels: bool,
+    /// Phoenix is told you are Discord staff (experiments).
+    pub experiments: bool,
+}
+
+impl Default for ModsConfig {
+    fn default() -> Self {
+        Self {
+            no_reply_mention: false,
+            text_replace: true,
+            unindent: true,
+            send_timestamps: true,
+            anonymise_files: false,
+            tags: true,
+            fake_nitro: false,
+            relationship_notifier: true,
+            new_session_alerts: true,
+            no_blocked_messages: false,
+            show_likely_spam: false,
+            show_usernames: false,
+            owner_crown: false,
+            timeout_duration: true,
+            reveal_spoilers: false,
+            no_profile_themes: false,
+            local_nicknames: true,
+            fake_profile_themes: true,
+            message_link_embeds: true,
+            fix_missing: true,
+            voice_in_profile: true,
+            keyword_alerts: false,
+            name_history: true,
+            ghost_ping_alerts: true,
+            hide_activity: false,
+            custom_rpc: false,
+            auto_dnd: false,
+            never_idle: false,
+            music_presence: false,
+            no_track: true,
+            block_promotions: true,
+            original_images: false,
+            always_animate: false,
+            new_server_settings: false,
+            vc_narrator: false,
+            translate: true,
+            dearrow: false,
+            usrbg: false,
+            review_db: false,
+            show_hidden_channels: false,
+            experiments: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ActivityConfig {
+    pub hide_games: bool,
+    pub hide_music: bool,
+    /// Streaming and watching.
+    pub hide_other: bool,
+}
+
+impl Default for ActivityConfig {
+    fn default() -> Self {
+        Self { hide_games: true, hide_music: false, hide_other: false }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RpcConfig {
+    /// "playing", "listening", "watching" or "competing".
+    pub kind: String,
+    pub name: String,
+    pub details: String,
+    pub state: String,
+    /// Shows for how long it has been going.
+    pub show_elapsed: bool,
+}
+
+impl Default for RpcConfig {
+    fn default() -> Self {
+        Self {
+            kind: "playing".into(),
+            name: String::new(),
+            details: String::new(),
+            state: String::new(),
+            show_elapsed: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DndConfig {
+    /// Status while you play: "dnd", "idle" or "invisible".
+    pub status: String,
+}
+
+impl Default for DndConfig {
+    fn default() -> Self {
+        Self { status: "dnd".into() }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MusicConfig {
+    /// "listenbrainz" or "lastfm".
+    pub service: String,
+    pub username: String,
+    /// Last.fm only (free, from last.fm/api).
+    pub lastfm_api_key: String,
+}
+
+impl Default for MusicConfig {
+    fn default() -> Self {
+        Self { service: "listenbrainz".into(), username: String::new(), lastfm_api_key: String::new() }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NewServerConfig {
+    pub mute: bool,
+    pub suppress_everyone: bool,
+    pub suppress_roles: bool,
+    /// Notifications for mentions only.
+    pub mentions_only: bool,
+}
+
+impl Default for NewServerConfig {
+    fn default() -> Self {
+        Self { mute: true, suppress_everyone: true, suppress_roles: true, mentions_only: true }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TranslateConfig {
+    /// Language code to translate to ("en", "fr", "es"…).
+    pub target: String,
+}
+
+impl Default for TranslateConfig {
+    fn default() -> Self {
+        Self { target: "en".into() }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NarratorConfig {
+    pub joins: bool,
+    pub leaves: bool,
+    pub moves: bool,
+}
+
+impl Default for NarratorConfig {
+    fn default() -> Self {
+        Self { joins: true, leaves: true, moves: true }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LocalNamesConfig {
+    /// One per line: `user id: nickname`.
+    pub names: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KeywordsConfig {
+    /// Words that trigger a notification (case does not matter).
+    pub words: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TextReplaceConfig {
+    /// One rule per line: `find => replace`, or `/regex/ => replace`.
+    pub rules: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TimestampsConfig {
+    /// "auto" (time, or date and time), or a Discord style: t, T, d, D, f, F, R.
+    pub style: String,
+}
+
+impl Default for TimestampsConfig {
+    fn default() -> Self {
+        Self { style: "auto".into() }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TagsConfig {
+    /// One per line: `name: text` (`\n` for a new line).
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FakeNitroConfig {
+    /// Size of emojis sent as images, in pixels.
+    pub emoji_size: u32,
+    /// Make Phoenix believe you have Nitro, so that its emoji picker shows
+    /// every emoji. Other Nitro features then fail.
+    pub unlock_picker: bool,
+}
+
+impl Default for FakeNitroConfig {
+    fn default() -> Self {
+        Self { emoji_size: 48, unlock_picker: false }
     }
 }
 

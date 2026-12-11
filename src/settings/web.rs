@@ -26,7 +26,7 @@ use tracing::{info, warn};
 use crate::config::Config;
 use crate::http_hooks::{full, Body};
 use crate::plugins::commands;
-use crate::settings::{self, Mod};
+use crate::settings::{self, Category, Mod};
 use crate::state::App;
 use crate::{install, launcher, update};
 
@@ -84,6 +84,7 @@ async fn route(req: Request<Incoming>, app: &Arc<App>) -> Result<Response<Body>>
         return Ok(text(StatusCode::FORBIDDEN, "forbidden"));
     }
     let method = req.method().clone();
+    let query = req.uri().query().map(str::to_string);
     match (method, path.as_str()) {
         (Method::GET, "api/settings") => json_response(&state(app)?),
         (Method::PUT, "api/settings") => {
@@ -110,6 +111,28 @@ async fn route(req: Request<Incoming>, app: &Arc<App>) -> Result<Response<Body>>
             }
             app.cfg_version.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             json_response(&state(app)?)
+        }
+        (Method::PUT, "api/mod") => {
+            #[derive(Deserialize)]
+            struct Switch {
+                id: String,
+                on: bool,
+            }
+            let body = read_body(req).await?;
+            let Ok(Switch { id, on }) = serde_json::from_slice(&body) else {
+                return Ok(text(StatusCode::BAD_REQUEST, "invalid body"));
+            };
+            let Some(m) = Mod::find(&id) else {
+                return Ok(text(StatusCode::NOT_FOUND, "unknown mod"));
+            };
+            settings::set_mod(app, m, on);
+            info!("{} {} (settings page)", m.id(), if on { "on" } else { "off" });
+            json_response(&state(app)?)
+        }
+        (Method::GET, "api/history") => {
+            let params = crate::util::query_params(query.as_deref());
+            let q = params.get("q").map(|v| crate::util::percent_decode(&v.replace('+', " "))).unwrap_or_default();
+            json_response(&history(app, q.trim())?)
         }
         (Method::POST, "api/forget-all") => {
             let n = commands::forget_all(app, None)?;
@@ -146,12 +169,59 @@ async fn route(req: Request<Incoming>, app: &Arc<App>) -> Result<Response<Body>>
     }
 }
 
+/// Deleted and edited messages kept by cinder, newest first (searchable).
+fn history(app: &App, query: &str) -> Result<Value> {
+    let found = app.store.search(query, 100)?;
+    let items: Vec<Value> = found
+        .into_iter()
+        .map(|(m, edited)| {
+            let author = &m.json["author"];
+            let place = crate::plugins::guilds::describe_channel(app, m.channel_id)
+                .map(|(c, g)| format!("#{c} · {g}"))
+                .or_else(|| {
+                    let s = app.session.lock().unwrap();
+                    s.group_dms.get(&m.channel_id).map(|g| g.name.clone().unwrap_or_else(|| "Group".into()))
+                })
+                .unwrap_or_else(|| "Direct message".into());
+            let versions = app.store.history(m.id).unwrap_or_default();
+            json!({
+                "id": m.id.to_string(),
+                "channel_id": m.channel_id.to_string(),
+                "guild_id": crate::plugins::guilds::guild_id(app, m.channel_id).map(|g| g.to_string()),
+                "place": place,
+                "author": author["global_name"].as_str().or_else(|| author["username"].as_str()).unwrap_or("?"),
+                "content": m.content,
+                "previous": versions,
+                "deleted": m.deleted,
+                "edited": edited,
+                "time": ((m.id >> 22) + 1_420_070_400_000) / 1000,
+            })
+        })
+        .collect();
+    Ok(json!({ "items": items }))
+}
+
 /// What the page shows.
 fn state(app: &App) -> Result<Value> {
     let cfg = app.cfg();
     let (deleted, edited) = app.store.counts()?;
-    let mods: Vec<Value> =
-        Mod::ALL.iter().map(|m| json!({ "id": m.id(), "label": m.label(), "on": m.is_on(&cfg) })).collect();
+    let mods: Vec<Value> = Mod::all()
+        .map(|m| {
+            let info = m.info();
+            json!({
+                "id": info.id,
+                "name": info.name,
+                "label": info.label,
+                "description": info.description,
+                "category": info.category,
+                "warning": info.warning,
+                "options": info.options,
+                "on": m.is_on(&cfg),
+            })
+        })
+        .collect();
+    let categories: Vec<Value> =
+        Category::ALL.iter().map(|c| json!({ "id": c.id(), "label": c.label(), "emoji": c.emoji() })).collect();
     Ok(json!({
         "version": env!("CARGO_PKG_VERSION"),
         "discord": cfg.launcher.channel.label(),
@@ -160,6 +230,7 @@ fn state(app: &App) -> Result<Value> {
         "stats": { "deleted": deleted, "edited": edited },
         "update": app.updates.status(),
         "mods": mods,
+        "categories": categories,
         "settings": *cfg,
     }))
 }
@@ -266,7 +337,7 @@ mod tests {
     fn state_lists_every_mod_and_the_settings() {
         let app = App::for_tests();
         let s = state(&app).unwrap();
-        assert_eq!(s["mods"].as_array().unwrap().len(), Mod::ALL.len());
+        assert_eq!(s["mods"].as_array().unwrap().len(), Mod::all().count());
         assert!(s["settings"]["message_logger"]["enabled"].is_boolean());
         let back: Config = serde_json::from_value(s["settings"].clone()).unwrap();
         assert_eq!(back.proxy.port, app.cfg().proxy.port);

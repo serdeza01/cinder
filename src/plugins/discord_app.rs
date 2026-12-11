@@ -1,0 +1,801 @@
+//! cinder's buttons in Discord.
+//!
+//! Nobody remembers chat commands, and Phoenix's menus cannot be extended. But
+//! Phoenix shows the apps a user has added, with their slash commands, their
+//! entries in the right-click menu (Apps) and the buttons of their messages.
+//! So cinder adds a local app, "cinder", to the list Phoenix downloads
+//! (`/users/@me/application-command-index`) and answers its interactions
+//! itself: the requests never reach Discord, and the answers are messages that
+//! only you can see, with buttons.
+//!
+//! - `/cinder menu` opens a panel: pick a category, click a mod to turn it on
+//!   or off, or use the quick actions.
+//! - Right-click a message → Apps → cinder: actions on that message.
+//! - Right-click a user → Apps → cinder: actions on that person.
+
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+use bytes::Bytes;
+use serde_json::{json, Value};
+use tracing::{info, warn};
+
+use crate::plugins::actions;
+use crate::plugins::commands::{self, next_snowflake, now_rfc3339};
+use crate::settings::{self, Category, Mod};
+use crate::state::App;
+use crate::update;
+use crate::util::snowflake;
+
+/// The app's id: a made-up snowflake that no real app uses.
+pub const APP_ID: u64 = 1_337_000_000_000_000_001;
+/// Looks like a Discord image hash; cinder serves the picture itself.
+pub const ICON_HASH: &str = "c1de7e3b0e5f4a7c9d2b1a0f8e6c4d21";
+const COMMANDS_VERSION: u64 = 1_337_000_000_000_000_100;
+
+const CHAT_INPUT: u64 = 1;
+const USER_COMMAND: u64 = 2;
+const MESSAGE_COMMAND: u64 = 3;
+
+// Interaction kinds sent by Phoenix.
+const APPLICATION_COMMAND: u64 = 2;
+const MESSAGE_COMPONENT: u64 = 3;
+const MODAL_SUBMIT: u64 = 5;
+
+// Button styles.
+const PRIMARY: u64 = 1;
+const SECONDARY: u64 = 2;
+const SUCCESS: u64 = 3;
+const DANGER: u64 = 4;
+
+/// Right-click a message → Apps.
+pub const FORGET_MESSAGE: &str = "Forget its history";
+pub const TRANSLATE: &str = "Translate";
+pub const VIEW_RAW: &str = "View raw";
+pub const SHOW_PREVIEWS: &str = "Show link previews";
+/// Right-click a user → Apps.
+pub const SET_NICKNAME: &str = "Set my nickname for them";
+pub const PERMISSIONS: &str = "Server permissions";
+
+/// The app as listed with the commands.
+fn application() -> Value {
+    json!({
+        "id": APP_ID.to_string(),
+        "name": "cinder",
+        "description": "Mods for Discord Phoenix. Runs on your computer: nothing is sent to Discord.",
+        "icon": ICON_HASH,
+        "bot_id": APP_ID.to_string(),
+        "flags": "0",
+    })
+}
+
+/// The app's "bot", author of its messages.
+fn bot_user() -> Value {
+    json!({
+        "id": APP_ID.to_string(),
+        "username": "cinder",
+        "global_name": "cinder",
+        "avatar": ICON_HASH,
+        "discriminator": "0000",
+        "public_flags": 0,
+        "bot": true,
+    })
+}
+
+fn sub(name: &str, description: &str, options: Value) -> Value {
+    json!({ "type": 1, "name": name, "description": description, "options": options })
+}
+
+fn choice(name: &str, value: &str) -> Value {
+    json!({ "name": name, "value": value })
+}
+
+/// Every command of the app (built once).
+fn commands() -> &'static [Value] {
+    static COMMANDS: OnceLock<Vec<Value>> = OnceLock::new();
+    COMMANDS.get_or_init(|| {
+        let defs: Vec<(u64, &str, &str, Value)> = vec![
+            (
+                CHAT_INPUT,
+                "cinder",
+                "cinder: turn mods on or off and run actions",
+                json!([
+                    sub("menu", "Open the cinder menu: every mod, with buttons", json!([])),
+                    sub(
+                        "clear",
+                        "Forget the deleted and edited messages kept by cinder",
+                        json!([{
+                            "type": 3, "name": "where", "description": "Which chats", "required": false,
+                            "choices": [choice("This chat", "here"), choice("Every chat", "everywhere")],
+                        }]),
+                    ),
+                    sub("settings", "Open every option of cinder in your browser", json!([])),
+                    sub("readall", "Mark every server channel as read", json!([])),
+                    sub("snipe", "Show the last deleted message of this chat", json!([])),
+                    sub("server", "Facts about this server", json!([])),
+                    sub("top", "Jump to the first message of this channel", json!([])),
+                    sub("tags", "List your tags (type ;;name in a message to insert one)", json!([])),
+                    sub("invite", "Create a friend invite link (only you see it)", json!([])),
+                    sub("spotify", "Share the Spotify track you are listening to in this chat", json!([])),
+                    sub(
+                        "activity",
+                        "Show an activity of your choice (without a name: stop it)",
+                        json!([
+                            { "type": 3, "name": "name", "description": "What you do (Minecraft…)", "required": false, "max_length": 128 },
+                            { "type": 3, "name": "kind", "description": "Playing, Listening to…", "required": false,
+                              "choices": [choice("Playing", "playing"), choice("Listening to", "listening"), choice("Watching", "watching"), choice("Competing in", "competing")] },
+                            { "type": 3, "name": "details", "description": "First line", "required": false, "max_length": 128 },
+                            { "type": 3, "name": "state", "description": "Second line", "required": false, "max_length": 128 },
+                        ]),
+                    ),
+                    sub("help", "What cinder does and how to use it", json!([])),
+                ]),
+            ),
+            (MESSAGE_COMMAND, FORGET_MESSAGE, "", json!([])),
+            (MESSAGE_COMMAND, TRANSLATE, "", json!([])),
+            (MESSAGE_COMMAND, VIEW_RAW, "", json!([])),
+            (MESSAGE_COMMAND, SHOW_PREVIEWS, "", json!([])),
+            (USER_COMMAND, SET_NICKNAME, "", json!([])),
+            (USER_COMMAND, PERMISSIONS, "", json!([])),
+        ];
+        defs.into_iter()
+            .enumerate()
+            .map(|(i, (kind, name, description, options))| {
+                let mut cmd = json!({
+                    "id": (APP_ID + 1 + i as u64).to_string(),
+                    "type": kind,
+                    "application_id": APP_ID.to_string(),
+                    "version": COMMANDS_VERSION.to_string(),
+                    "name": name,
+                    "description": description,
+                    "dm_permission": true,
+                    "contexts": [0, 1, 2],
+                    "integration_types": [1],
+                });
+                if kind == CHAT_INPUT {
+                    cmd["options"] = options;
+                }
+                cmd
+            })
+            .collect()
+    })
+}
+
+/// Adds the app and its commands to the list of apps Phoenix downloads.
+pub fn patch_command_index(body: &[u8]) -> Option<Vec<u8>> {
+    let mut index: Value = serde_json::from_slice(body).ok()?;
+    let apps = index.get_mut("applications")?.as_array_mut()?;
+    if apps.iter().any(|a| snowflake(&a["id"]) == Some(APP_ID)) {
+        return None;
+    }
+    apps.push(application());
+    index.get_mut("application_commands")?.as_array_mut()?.extend(commands().iter().cloned());
+    serde_json::to_vec(&index).ok()
+}
+
+/// Phoenix asks for details about apps by id: answers for cinder's.
+pub fn patch_public_applications(query: Option<&str>, body: &[u8]) -> Option<Vec<u8>> {
+    if !query.is_some_and(|q| q.contains(&APP_ID.to_string())) {
+        return None;
+    }
+    let mut list: Value = serde_json::from_slice(body).ok()?;
+    let mut app = application();
+    app["summary"] = json!("");
+    app["type"] = Value::Null;
+    app["bot"] = bot_user();
+    app["flags"] = json!(0);
+    list.as_array_mut()?.push(app);
+    serde_json::to_vec(&list).ok()
+}
+
+/// Is this CDN path the picture of the app or of its bot?
+pub fn is_icon_path(path: &str) -> bool {
+    let id = APP_ID.to_string();
+    ["/app-icons/", "/avatars/"].iter().any(|p| path.strip_prefix(p).is_some_and(|rest| rest.starts_with(&id)))
+}
+
+/// The app's picture: the ember, as a PNG.
+pub fn icon_png() -> Bytes {
+    static PNG: OnceLock<Bytes> = OnceLock::new();
+    PNG.get_or_init(|| {
+        const SIZE: u32 = 128;
+        let mut out = Vec::new();
+        let encoder = image::codecs::png::PngEncoder::new(&mut out);
+        let _ = image::ImageEncoder::write_image(
+            encoder,
+            &crate::tray::ember_rgba(SIZE),
+            SIZE,
+            SIZE,
+            image::ExtendedColorType::Rgba8,
+        );
+        Bytes::from(out)
+    })
+    .clone()
+}
+
+/// The JSON of an interaction request (sent as JSON or as multipart with a
+/// `payload_json` part).
+pub fn interaction_payload(content_type: &str, body: &[u8]) -> Option<Value> {
+    if content_type.starts_with("multipart/form-data") {
+        let text = String::from_utf8_lossy(body);
+        let start = text.find("name=\"payload_json\"")?;
+        let rest = &text[start..];
+        let body_start = rest.find("\r\n\r\n").map(|i| i + 4).or_else(|| rest.find("\n\n").map(|i| i + 2))?;
+        let rest = &rest[body_start..];
+        let end = rest.find("\r\n--").or_else(|| rest.find("\n--")).unwrap_or(rest.len());
+        return serde_json::from_str(&rest[..end]).ok();
+    }
+    serde_json::from_slice(body).ok()
+}
+
+pub fn is_ours(payload: &Value) -> bool {
+    snowflake(&payload["application_id"]) == Some(APP_ID)
+}
+
+/// What an interaction shows.
+struct View {
+    content: String,
+    components: Vec<Value>,
+}
+
+impl View {
+    fn text(content: impl Into<String>) -> Self {
+        View { content: content.into(), components: Vec::new() }
+    }
+}
+
+enum Reply {
+    /// A new message only you can see.
+    Message(View),
+    /// The message with the clicked button changes.
+    Update(View),
+    /// A window with text fields.
+    Modal { custom_id: String, title: String, components: Vec<Value> },
+}
+
+/// Answers an interaction with cinder's app, as Discord would: the
+/// interaction is acknowledged, the answer arrives on the gateway.
+pub fn handle(app: &Arc<App>, payload: Value) {
+    let app = app.clone();
+    tokio::spawn(async move {
+        let id = next_snowflake().to_string();
+        let nonce = payload["nonce"].clone();
+        // Let Phoenix get the HTTP answer first.
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        app.inject("INTERACTION_CREATE", json!({ "id": id, "nonce": nonce }));
+        let reply = respond(&app, &payload).await;
+        let channel_id = snowflake(&payload["channel_id"]).unwrap_or_default();
+        match reply {
+            Reply::Message(view) => {
+                let msg = message(&app, &payload, &id, channel_id, next_snowflake(), &view);
+                app.inject("MESSAGE_CREATE", msg);
+            }
+            Reply::Update(view) => match snowflake(&payload["message_id"]) {
+                Some(message_id) => {
+                    let msg = message(&app, &payload, &id, channel_id, message_id, &view);
+                    app.inject("MESSAGE_UPDATE", msg);
+                }
+                None => warn!("cinder app: a button without its message"),
+            },
+            Reply::Modal { custom_id, title, components } => {
+                let mut modal = json!({
+                    "id": id,
+                    "nonce": nonce,
+                    "channel_id": channel_id.to_string(),
+                    "application": application(),
+                    "custom_id": custom_id,
+                    "title": title,
+                    "components": components,
+                });
+                if let Some(guild) = payload["guild_id"].as_str() {
+                    modal["guild_id"] = json!(guild);
+                }
+                app.inject("INTERACTION_MODAL_CREATE", modal);
+            }
+        }
+        app.inject("INTERACTION_SUCCESS", json!({ "id": id, "nonce": nonce }));
+    });
+}
+
+/// A message of the app, only visible to you (ephemeral).
+fn message(app: &App, payload: &Value, interaction_id: &str, channel_id: u64, id: u64, view: &View) -> Value {
+    let me = app.session.lock().unwrap().self_user.clone().unwrap_or_else(|| json!({ "id": "0", "username": "you" }));
+    let command_type = payload["data"]["type"].as_u64().unwrap_or(CHAT_INPUT);
+    let name = payload["data"]["name"].as_str().unwrap_or("cinder");
+    let mut msg = json!({
+        "id": id.to_string(),
+        "channel_id": channel_id.to_string(),
+        "type": if command_type == CHAT_INPUT { 20 } else { 23 },
+        "content": view.content,
+        "author": bot_user(),
+        "attachments": [],
+        "embeds": [],
+        "mentions": [],
+        "mention_roles": [],
+        "mention_everyone": false,
+        "pinned": false,
+        "tts": false,
+        "timestamp": now_rfc3339(),
+        "edited_timestamp": null,
+        "flags": 64,
+        "components": view.components,
+        "application_id": APP_ID.to_string(),
+        "webhook_id": APP_ID.to_string(),
+        "interaction": { "id": interaction_id, "type": APPLICATION_COMMAND, "name": name, "user": me },
+        "interaction_metadata": {
+            "id": interaction_id,
+            "type": APPLICATION_COMMAND,
+            "name": name,
+            "command_type": command_type,
+            "user": me,
+            "authorizing_integration_owners": { "1": me["id"] },
+        },
+    });
+    if let Some(guild) = payload["guild_id"].as_str() {
+        msg["guild_id"] = json!(guild);
+    }
+    msg
+}
+
+fn button(style: u64, label: &str, emoji: &str, custom_id: &str) -> Value {
+    let mut b = json!({ "type": 2, "style": style, "label": label, "custom_id": custom_id });
+    if !emoji.is_empty() {
+        b["emoji"] = json!({ "name": emoji });
+    }
+    b
+}
+
+fn row(components: Vec<Value>) -> Value {
+    json!({ "type": 1, "components": components })
+}
+
+/// The panel's first page: categories and quick actions.
+fn home(app: &App, note: Option<&str>) -> View {
+    let cfg = app.cfg();
+    let status = app.updates.status();
+    let mut content = format!(
+        "🔥 **cinder {}** · mods for Discord Phoenix\nPick a category to turn mods on or off. Only you see this message.",
+        env!("CARGO_PKG_VERSION")
+    );
+    if let (true, Some(latest)) = (status.available, &status.latest) {
+        content.push_str(&format!("\n⬆️ cinder **{latest}** is out."));
+    }
+    if let Some(note) = note {
+        content.push_str(&format!("\n\n{note}"));
+    }
+    let options: Vec<Value> = Category::ALL
+        .iter()
+        .filter_map(|c| {
+            let mods: Vec<Mod> = Mod::in_category(*c).collect();
+            if mods.is_empty() {
+                return None;
+            }
+            let on = mods.iter().filter(|m| m.is_on(&cfg)).count();
+            Some(json!({
+                "label": c.label(),
+                "value": c.id(),
+                "description": format!("{on} of {} on", mods.len()),
+                "emoji": { "name": c.emoji() },
+            }))
+        })
+        .collect();
+    let mut actions = vec![
+        button(SECONDARY, "All options", "⚙️", "cinder:settings"),
+        button(SECONDARY, "Read all", "✅", "cinder:readall"),
+        button(DANGER, "Forget this chat's history", "🧹", "cinder:clear-here"),
+        button(SECONDARY, "Help", "❓", "cinder:help"),
+    ];
+    if status.available && status.can_install {
+        actions.insert(0, button(SUCCESS, "Update cinder", "⬆️", "cinder:update"));
+    }
+    View {
+        content,
+        components: vec![
+            row(vec![json!({
+                "type": 3,
+                "custom_id": "cinder:category",
+                "placeholder": "Choose a category…",
+                "options": options,
+                "min_values": 1,
+                "max_values": 1,
+            })]),
+            row(actions),
+        ],
+    }
+}
+
+/// A category: one button per mod (green when on).
+fn category_view(app: &App, category: Category, note: Option<&str>) -> View {
+    let cfg = app.cfg();
+    let mods: Vec<Mod> = Mod::in_category(category).collect();
+    let mut content = format!("{} **{}** · click a mod to turn it on or off\n", category.emoji(), category.label());
+    for m in &mods {
+        let mark = if m.is_on(&cfg) { "✅" } else { "⬜" };
+        content.push_str(&format!("{mark} **{}** · {}\n", m.name(), m.label()));
+    }
+    if let Some(note) = note {
+        content.push_str(&format!("\n{note}"));
+    }
+    let mut components: Vec<Value> = mods
+        .chunks(5)
+        .take(4)
+        .map(|chunk| {
+            row(chunk
+                .iter()
+                .map(|m| {
+                    let on = m.is_on(&cfg);
+                    button(
+                        if on { SUCCESS } else { SECONDARY },
+                        m.name(),
+                        if on { "✅" } else { "⬜" },
+                        &format!("cinder:toggle:{}", m.id()),
+                    )
+                })
+                .collect())
+        })
+        .collect();
+    components.push(row(vec![
+        button(SECONDARY, "Back", "◀️", "cinder:home"),
+        button(PRIMARY, "All options", "⚙️", "cinder:settings"),
+    ]));
+    View { content: content.trim_end().to_string(), components }
+}
+
+async fn read_all_text(app: &App) -> String {
+    match actions::read_all(app).await {
+        Ok(0) => "✅ Everything was already read.".to_string(),
+        Ok(n) => format!("✅ **{n}** channel(s) marked as read."),
+        Err(e) => format!("Could not mark everything as read: {e:#}"),
+    }
+}
+
+fn tags_text(app: &App) -> String {
+    let cfg = app.cfg();
+    let tags = crate::plugins::outgoing::tag_list(&cfg);
+    if tags.is_empty() {
+        return "🏷️ No tags yet. Add some on the settings page (Sending messages → Tags), as `name: text`.".to_string();
+    }
+    let mut text = String::from("🏷️ **Your tags** (type `;;name` in a message):\n");
+    for (name, value) in tags {
+        let preview = crate::util::one_line(&value, 60);
+        text.push_str(&format!("`;;{name}` {preview}\n"));
+    }
+    if !cfg.mods.tags {
+        text.push_str("-# The Tags mod is off: turn it on in /cinder menu.");
+    }
+    text
+}
+
+/// Sends the link of the Spotify track you listen to in the chat.
+async fn share_spotify(app: &App, channel_id: Option<u64>) -> String {
+    let track = {
+        let s = app.session.lock().unwrap();
+        s.own_activities.iter().find(|a| a["type"] == 2 && a["name"] == "Spotify").and_then(|a| {
+            a["sync_id"].as_str().map(|id| (id.to_string(), a["details"].as_str().unwrap_or("").to_string()))
+        })
+    };
+    let (Some((id, title)), Some(channel)) = (track, channel_id) else {
+        return "🎵 Discord does not show you listening to Spotify right now (connect Spotify in Discord's settings)."
+            .to_string();
+    };
+    let link = format!("https://open.spotify.com/track/{id}");
+    match crate::discord_api::call(
+        app,
+        http::Method::POST,
+        &format!("/channels/{channel}/messages"),
+        Some(&json!({ "content": link })),
+    )
+    .await
+    {
+        Ok(_) => format!("🎵 Shared **{title}**."),
+        Err(e) => format!("Could not share the track: {e:#}"),
+    }
+}
+
+fn help_view() -> View {
+    View {
+        content: format!("{}\n-# Everything is also in the panel: `/cinder menu`.", commands::HELP),
+        components: vec![row(vec![button(SECONDARY, "Back", "◀️", "cinder:home")])],
+    }
+}
+
+async fn respond(app: &Arc<App>, payload: &Value) -> Reply {
+    let data = &payload["data"];
+    let channel_id = snowflake(&payload["channel_id"]);
+    match payload["type"].as_u64().unwrap_or_default() {
+        APPLICATION_COMMAND => match data["type"].as_u64().unwrap_or(CHAT_INPUT) {
+            CHAT_INPUT => {
+                let sub = &data["options"][0];
+                let option = |name: &str| {
+                    sub["options"].as_array().and_then(|o| o.iter().find(|x| x["name"] == name)).map(|x| &x["value"])
+                };
+                match sub["name"].as_str().unwrap_or("menu") {
+                    "clear" => {
+                        let everywhere = option("where").and_then(Value::as_str) == Some("everywhere");
+                        let scope = if everywhere { None } else { channel_id };
+                        Reply::Message(View::text(match commands::forget_all(app, scope) {
+                            Ok(n) if everywhere => format!("🧹 cinder forgot {n} deleted or edited message(s) everywhere."),
+                            Ok(n) => format!("🧹 cinder forgot {n} deleted or edited message(s) in this chat."),
+                            Err(e) => format!("Could not clear the history: {e:#}"),
+                        }))
+                    }
+                    "settings" => {
+                        settings::web::open_page(app);
+                        Reply::Message(View::text("⚙️ cinder's settings are open in your browser."))
+                    }
+                    "help" => Reply::Message(help_view()),
+                    "tags" => Reply::Message(View::text(tags_text(app))),
+                    "readall" => Reply::Message(View::text(read_all_text(app).await)),
+                    "snipe" => Reply::Message(View::text(actions::snipe(app, channel_id.unwrap_or_default()))),
+                    "server" => Reply::Message(View::text(match snowflake(&payload["guild_id"]) {
+                        Some(guild) => actions::server_info(app, guild),
+                        None => "This is not a server.".to_string(),
+                    })),
+                    "top" => Reply::Message(View::text(
+                        match actions::first_message(app, snowflake(&payload["guild_id"]), channel_id.unwrap_or_default()).await {
+                            Ok(text) => text,
+                            Err(e) => format!("Could not find the first message: {e:#}"),
+                        },
+                    )),
+                    "invite" => Reply::Message(View::text(match crate::discord_api::call(app, http::Method::POST, "/users/@me/invites", Some(&json!({}))).await {
+                        Ok(invite) => match invite["code"].as_str() {
+                            Some(code) => format!("🤝 Your friend invite: https://discord.gg/{code}\n-# Anyone with this link can add you as a friend. It expires in a week."),
+                            None => "Discord did not give an invite code.".to_string(),
+                        },
+                        Err(e) => format!("Could not create the invite: {e:#}"),
+                    })),
+                    "spotify" => Reply::Message(View::text(share_spotify(app, channel_id).await)),
+                    "activity" => {
+                        let text = |name: &str| option(name).and_then(Value::as_str).unwrap_or_default().trim().to_string();
+                        let (name, kind, details, state) = (text("name"), text("kind"), text("details"), text("state"));
+                        settings::update(app, |c| {
+                            c.mods.custom_rpc = !name.is_empty();
+                            if !name.is_empty() {
+                                c.rpc.name = name.clone();
+                                c.rpc.details = details.clone();
+                                c.rpc.state = state.clone();
+                                if !kind.is_empty() {
+                                    c.rpc.kind = kind.clone();
+                                }
+                            }
+                        });
+                        Reply::Message(View::text(if name.is_empty() {
+                            "🎮 Your custom activity is off.".to_string()
+                        } else {
+                            format!("🎮 Others now see you **{}**. `/cinder activity` without a name stops it.", name)
+                        }))
+                    }
+                    _ => Reply::Message(home(app, None)),
+                }
+            }
+            MESSAGE_COMMAND => {
+                let target = snowflake(&data["target_id"]).unwrap_or_default();
+                match data["name"].as_str().unwrap_or_default() {
+                    FORGET_MESSAGE => Reply::Message(View::text(match commands::forget_message(app, target) {
+                        Ok(true) => "🗑️ Forgotten: this message now shows as Discord has it.",
+                        Ok(false) => "This message has no deleted or edited history kept by cinder.",
+                        Err(_) => "Could not forget this message.",
+                    })),
+                    TRANSLATE => {
+                        let message = &data["resolved"]["messages"][target.to_string()];
+                        let cfg = app.cfg();
+                        let text = message["content"].as_str().unwrap_or_default();
+                        Reply::Message(View::text(if !cfg.mods.translate {
+                            "Translate is off: turn it on in /cinder menu (Extras).".to_string()
+                        } else {
+                            actions::translate(text, &cfg.translate.target)
+                                .await
+                                .unwrap_or_else(|e| format!("Could not translate: {e:#}"))
+                        }))
+                    }
+                    VIEW_RAW => {
+                        Reply::Message(View::text(actions::raw(&data["resolved"]["messages"][target.to_string()])))
+                    }
+                    SHOW_PREVIEWS => {
+                        let message = data["resolved"]["messages"][target.to_string()].clone();
+                        let channel = channel_id.unwrap_or_default();
+                        Reply::Message(View::text(
+                            actions::unsuppress(app, channel, &message)
+                                .await
+                                .unwrap_or_else(|e| format!("Could not show the previews: {e:#}")),
+                        ))
+                    }
+                    other => Reply::Message(View::text(format!("Unknown action: {other}"))),
+                }
+            }
+            USER_COMMAND => {
+                let target = snowflake(&data["target_id"]).unwrap_or_default();
+                match data["name"].as_str().unwrap_or_default() {
+                    PERMISSIONS => {
+                        let guild = snowflake(&payload["guild_id"]);
+                        let member = &data["resolved"]["members"][target.to_string()];
+                        let roles: Vec<u64> = match member["roles"].as_array() {
+                            Some(list) => list.iter().filter_map(snowflake).collect(),
+                            None if Some(target) == app.self_id() => {
+                                guild.map(|g| actions::my_roles(app, g)).unwrap_or_default()
+                            }
+                            None => Vec::new(),
+                        };
+                        Reply::Message(View::text(actions::permissions(app, guild, target, &roles)))
+                    }
+                    SET_NICKNAME => {
+                        let user = &data["resolved"]["users"][target.to_string()];
+                        let name = user["global_name"].as_str().or_else(|| user["username"].as_str()).unwrap_or("them");
+                        let current = crate::plugins::presence::local_nickname(&app.cfg(), target).unwrap_or_default();
+                        Reply::Modal {
+                            custom_id: format!("cinder:nick:{target}"),
+                            title: crate::util::one_line(&format!("My nickname for {name}"), 40),
+                            components: vec![row(vec![json!({
+                                "type": 4,
+                                "custom_id": "nickname",
+                                "label": "Nickname (empty to remove it)",
+                                "style": 1,
+                                "min_length": 0,
+                                "max_length": 32,
+                                "required": false,
+                                "value": current,
+                                "placeholder": "Only you will see it",
+                            })])],
+                        }
+                    }
+                    other => Reply::Message(View::text(format!("Unknown action: {other}"))),
+                }
+            }
+            _ => Reply::Message(home(app, None)),
+        },
+        MESSAGE_COMPONENT => component(app, payload, channel_id),
+        MODAL_SUBMIT => modal_submit(app, data),
+        _ => Reply::Message(home(app, None)),
+    }
+}
+
+/// A window was filled in.
+fn modal_submit(app: &Arc<App>, data: &Value) -> Reply {
+    let custom_id = data["custom_id"].as_str().unwrap_or_default();
+    let value = |field: &str| {
+        data["components"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|r| r["components"].as_array().into_iter().flatten())
+            .find(|c| c["custom_id"] == field)
+            .and_then(|c| c["value"].as_str())
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    };
+    if let Some(user) = custom_id.strip_prefix("cinder:nick:").and_then(|u| u.parse::<u64>().ok()) {
+        let nickname = value("nickname").replace(':', " ");
+        settings::update(app, |c| {
+            c.local_names
+                .names
+                .retain(|line| line.split_once(':').and_then(|(id, _)| id.trim().parse::<u64>().ok()) != Some(user));
+            if !nickname.is_empty() {
+                c.local_names.names.push(format!("{user}: {nickname}"));
+                c.mods.local_nicknames = true;
+            }
+        });
+        return Reply::Message(View::text(if nickname.is_empty() {
+            "✅ Your nickname for them is removed.".to_string()
+        } else {
+            format!("✅ You now see them as **{nickname}**. Only you see it.")
+        }));
+    }
+    Reply::Message(View::text("Saved."))
+}
+
+/// A button or a menu of the panel was used.
+fn component(app: &Arc<App>, payload: &Value, channel_id: Option<u64>) -> Reply {
+    let data = &payload["data"];
+    let custom_id = data["custom_id"].as_str().unwrap_or_default();
+    let mut parts = custom_id.split(':');
+    if parts.next() != Some("cinder") {
+        return Reply::Update(home(app, None));
+    }
+    match (parts.next().unwrap_or_default(), parts.next()) {
+        ("category", _) => {
+            let id = data["values"][0].as_str().unwrap_or_default();
+            match Category::find(id) {
+                Some(c) => Reply::Update(category_view(app, c, None)),
+                None => Reply::Update(home(app, None)),
+            }
+        }
+        ("toggle", Some(id)) => match Mod::find(id) {
+            Some(m) => {
+                let on = !m.is_on(&app.cfg());
+                settings::set_mod(app, m, on);
+                info!("{} {} (Discord panel)", m.id(), if on { "on" } else { "off" });
+                Reply::Update(category_view(app, m.info().category, None))
+            }
+            None => Reply::Update(home(app, Some("This mod no longer exists."))),
+        },
+        ("settings", _) => {
+            settings::web::open_page(app);
+            Reply::Update(home(app, Some("⚙️ Every option is open in your browser.")))
+        }
+        ("clear-here", _) => {
+            let note = match commands::forget_all(app, channel_id) {
+                Ok(n) => format!("🧹 cinder forgot {n} deleted or edited message(s) in this chat."),
+                Err(e) => format!("Could not clear the history: {e:#}"),
+            };
+            Reply::Update(home(app, Some(&note)))
+        }
+        ("update", _) => {
+            update::start_from_menu(app, &tokio::runtime::Handle::current());
+            Reply::Update(home(
+                app,
+                Some("⬆️ Installing the new version… Discord reconnects by itself in a few seconds."),
+            ))
+        }
+        ("help", _) => Reply::Update(help_view()),
+        ("readall", _) => {
+            // The ack can take a moment: the panel says it started.
+            let app2 = app.clone();
+            tokio::spawn(async move {
+                let text = read_all_text(&app2).await;
+                app2.notify("cinder", &text.replace("**", ""));
+            });
+            Reply::Update(home(app, Some("✅ Marking every server channel as read…")))
+        }
+        _ => Reply::Update(home(app, None)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adds_the_app_to_the_index_once() {
+        let index = json!({ "applications": [], "application_commands": [], "version": "1" });
+        let patched = patch_command_index(&serde_json::to_vec(&index).unwrap()).unwrap();
+        let v: Value = serde_json::from_slice(&patched).unwrap();
+        assert_eq!(v["applications"][0]["id"], APP_ID.to_string());
+        let names: Vec<&str> =
+            v["application_commands"].as_array().unwrap().iter().filter_map(|c| c["name"].as_str()).collect();
+        assert!(names.contains(&"cinder") && names.contains(&FORGET_MESSAGE));
+        assert!(patch_command_index(&patched).is_none());
+        assert!(patch_command_index(b"{}").is_none());
+    }
+
+    #[test]
+    fn command_ids_are_unique() {
+        let mut ids = std::collections::HashSet::new();
+        for c in commands() {
+            assert!(ids.insert(c["id"].as_str().unwrap().to_string()));
+        }
+    }
+
+    #[test]
+    fn reads_interactions_in_both_formats() {
+        let json_body = br#"{"type":2,"application_id":"1337000000000000001","nonce":"5"}"#;
+        assert!(is_ours(&interaction_payload("application/json", json_body).unwrap()));
+        let multipart = "--X\r\nContent-Disposition: form-data; name=\"payload_json\"\r\n\r\n{\"type\":3,\"application_id\":\"42\"}\r\n--X--\r\n";
+        let p = interaction_payload("multipart/form-data; boundary=X", multipart.as_bytes()).unwrap();
+        assert_eq!(p["type"], 3);
+        assert!(!is_ours(&p));
+    }
+
+    #[test]
+    fn recognises_the_icon() {
+        assert!(is_icon_path(&format!("/app-icons/{APP_ID}/{ICON_HASH}.png")));
+        assert!(is_icon_path(&format!("/avatars/{APP_ID}/{ICON_HASH}.webp")));
+        assert!(!is_icon_path("/avatars/42/abc.png"));
+        assert!(icon_png().starts_with(b"\x89PNG"));
+    }
+
+    #[test]
+    fn panel_fits_discord_limits() {
+        let app = App::for_tests();
+        let view = home(&app, None);
+        assert!(view.components.len() <= 5);
+        for c in Category::ALL {
+            let view = category_view(&app, c, None);
+            assert!(view.components.len() <= 5, "{}", c.id());
+            assert!(view.content.chars().count() <= 2000, "{}", c.id());
+            for r in &view.components {
+                assert!(r["components"].as_array().unwrap().len() <= 5);
+            }
+        }
+    }
+}

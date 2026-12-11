@@ -58,6 +58,22 @@
   .toast.err { border-color: var(--danger); color: #ff8a8d; }
   footer { margin-top: 32px; color: var(--faint); font-size: 12px; text-align: center; }
   code { background: var(--bg); padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  input[type=search] { width: 100%; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; font: inherit; margin-bottom: 4px; }
+  input[type=text], textarea { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font: inherit; font-size: 14px; }
+  input[type=text] { width: 260px; }
+  textarea { width: 100%; min-height: 90px; resize: vertical; font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
+  .opt.wide { flex-direction: column; align-items: stretch; }
+  .warn { color: #f0b232; font-size: 12px; margin-top: 4px; }
+  .hist-item { padding: 10px 16px; border-top: 1px solid var(--line); font-size: 14px; }
+  .hist-meta { color: var(--faint); font-size: 12px; margin-bottom: 3px; }
+  .hist-meta b { color: var(--muted); }
+  .badge { font-size: 11px; padding: 1px 6px; border-radius: 99px; margin-left: 6px; }
+  .badge.del { background: #f23f4322; color: #ff8a8d; }
+  .badge.ed { background: #ffffff14; color: var(--muted); }
+  .hist-text { white-space: pre-wrap; word-break: break-word; }
+  .hist-text.del { color: #ff8a8d; }
+  .hist-old { color: var(--faint); font-size: 13px; white-space: pre-wrap; margin-top: 2px; }
+  .hist-empty { color: var(--faint); font-size: 13px; padding: 10px 16px; }
   .error-box { display: none; background: #f23f4318; border: 1px solid #f23f4355; color: #ffb3b5; padding: 14px 16px; border-radius: 10px; }
 </style>
 </head>
@@ -77,7 +93,7 @@
   </div>
 
   <div id="app" hidden>
-    <h2>Mods</h2>
+    <input type="search" id="search" placeholder="Search mods…" autocomplete="off">
     <div id="mods"></div>
 
     <h2>Discord</h2>
@@ -120,6 +136,8 @@
         <button class="danger" id="forget">Forget all deleted &amp; edited messages</button>
         <button id="restart">Restart Discord with cinder</button>
       </div>
+      <div class="row"><input type="search" id="hist-q" placeholder="Search the deleted and edited messages kept by cinder…" autocomplete="off"></div>
+      <div id="hist"></div>
     </div>
 
     <footer>Changes are saved and applied right away. ·
@@ -135,56 +153,6 @@ const params = new URLSearchParams(location.search);
 if (params.get("t")) { sessionStorage.setItem("cinder-token", params.get("t")); history.replaceState(null, "", location.pathname); }
 const TOKEN = sessionStorage.getItem("cinder-token") || "";
 
-// Sub-options of each mod: [path in the settings, label, kind, extra].
-const OPTIONS = {
-  "logger": {
-    desc: "Deleted messages stay visible in red, edited ones show their previous versions in grey. Ghost pings are flagged \ud83d\udc7b.",
-    opts: [
-      ["message_logger.log_deletes", "Keep deleted messages", "bool"],
-      ["message_logger.log_edits", "Show previous versions of edited messages", "bool"],
-      ["message_logger.log_guilds", "In servers too (not only DMs and groups)", "bool"],
-      ["message_logger.ignore_self", "Ignore my own messages", "bool"],
-      ["message_logger.ignore_bots", "Ignore bots", "bool"],
-      ["message_logger.flag_ghost_pings", "Flag ghost pings (deleted messages that mentioned me)", "bool"],
-      ["message_logger.deleted_style", "Deleted messages look like", "select",
-        [["ansi", "Red text"], ["embed", "Card with a red bar"], ["subtext", "Normal text + small note"], ["diff", "Diff block"]]],
-      ["message_logger.max_history", "Previous versions shown", "number", [1, 50]],
-      ["message_logger.log_retention_days", "Keep deleted & edited messages for (days)", "number", [1, 3650]],
-    ],
-  },
-  "attachments": {
-    desc: "Images and files of deleted messages stay visible, tinted red.",
-    opts: [
-      ["message_logger.tint_deleted_attachments", "Tint deleted images red", "bool"],
-      ["attachments.prefetch_dms", "Save attachments of DMs and groups as they arrive", "bool"],
-      ["attachments.prefetch_guilds", "Same for servers (uses more disk space)", "bool"],
-      ["attachments.max_file_mb", "Largest file kept (MB)", "number", [1, 500]],
-      ["attachments.max_cache_mb", "Disk space used at most (MB)", "number", [50, 100000]],
-    ],
-  },
-  "silent-typing": { desc: "Others don't see “is typing…” when you write.", opts: [] },
-  "typing": {
-    desc: "✍️ shows who is typing to you, right in your DM list.",
-    opts: [
-      ["typing_indicator.dms", "In DMs (“✍️ typing…” status)", "bool"],
-      ["typing_indicator.groups", "In group DMs (✍️ before the name)", "bool"],
-    ],
-  },
-  "devices": {
-    desc: "💻 📱 🌐 🎮 after a name show which devices someone is using.",
-    opts: [
-      ["platform_indicators.style", "Where", "select", [["name", "After the name"], ["status", "In the custom status"], ["both", "Both"]]],
-    ],
-  },
-  "links": { desc: "Tracking parameters (utm_*, fbclid, YouTube and Spotify si=...) are removed from the links you send or edit. Nothing else changes.", opts: [] },
-  "groups": {
-    desc: "Profiles list the group DMs you share with someone. Click a group to open it.",
-    opts: [
-      ["mutual_groups.format", "Groups are shown as", "select", [["mentions", "Clickable groups"], ["links", "Links"], ["text", "Plain names"]]],
-      ["mutual_groups.max_listed", "Groups listed before “more”", "number", [1, 100]],
-    ],
-  },
-};
 
 let state = null;
 const $ = (id) => document.getElementById(id);
@@ -220,22 +188,30 @@ function switchFor(checked, onchange) {
   return el("label", { class: "switch" }, input, el("span", { class: "slider" }));
 }
 
-function optionRow([path, label, kind, extra]) {
-  const value = get(state.settings, path);
-  let control;
-  if (kind === "bool") {
-    control = el("input", { type: "checkbox", class: "box", onchange: (e) => save(path, e.target.checked) });
+function optionRow(o) {
+  const value = get(state.settings, o.path);
+  const id = "opt-" + o.path.replace(/\./g, "-");
+  let control, wide = false;
+  if (o.kind === "bool") {
+    control = el("input", { type: "checkbox", class: "box", onchange: (e) => save(o.path, e.target.checked) });
     control.checked = value;
-  } else if (kind === "select") {
-    control = el("select", { onchange: (e) => save(path, e.target.value) },
-      ...extra.map(([v, l]) => { const o = el("option", { value: v }, l); o.selected = v === value; return o; }));
+  } else if (o.kind === "select") {
+    control = el("select", { onchange: (e) => save(o.path, e.target.value) },
+      ...o.choices.map(([v, l]) => { const opt = el("option", { value: v }, l); opt.selected = v === value; return opt; }));
+  } else if (o.kind === "number") {
+    control = el("input", { type: "number", min: o.min, max: o.max, value: value,
+      onchange: (e) => { const n = Math.min(o.max, Math.max(o.min, parseInt(e.target.value, 10) || o.min)); e.target.value = n; save(o.path, n); } });
+  } else if (o.kind === "text") {
+    control = el("input", { type: "text", placeholder: o.placeholder || "", onchange: (e) => save(o.path, e.target.value) });
+    control.value = value ?? "";
   } else {
-    control = el("input", { type: "number", min: extra[0], max: extra[1], value: value,
-      onchange: (e) => { const n = Math.min(extra[1], Math.max(extra[0], parseInt(e.target.value, 10) || extra[0])); e.target.value = n; save(path, n); } });
+    wide = true;
+    control = el("textarea", { placeholder: o.placeholder || "", spellcheck: "false",
+      onchange: (e) => save(o.path, e.target.value.split("\n").map((l) => l.trim()).filter(Boolean)) });
+    control.value = (value || []).join("\n");
   }
-  const id = "opt-" + path.replace(/\./g, "-");
   control.id = id;
-  return el("div", { class: "opt" }, el("label", { for: id }, label), control);
+  return el("div", { class: "opt" + (wide ? " wide" : "") }, el("label", { for: id }, o.label), control);
 }
 
 function render() {
@@ -248,14 +224,21 @@ function render() {
   $("stats").textContent = `${s.stats.deleted} deleted and ${s.stats.edited} edited message(s) kept. ` +
     "To forget one message, reply 🗑️ to it (or react 🗑️) in Discord.";
   const mods = $("mods"); mods.replaceChildren();
-  for (const m of s.mods) {
-    const info = OPTIONS[m.id] || { desc: "", opts: [] };
-    const card = el("div", { class: "card" + (m.on ? " on" : "") },
-      el("div", { class: "row" },
-        el("div", { class: "what" }, el("div", { class: "title" }, m.label), el("div", { class: "desc" }, info.desc)),
-        switchFor(m.on, (on) => saveMod(m.id, on))));
-    if (info.opts.length) card.append(el("div", { class: "opts" }, ...info.opts.map(optionRow)));
-    mods.append(card);
+  const query = $("search").value.trim().toLowerCase();
+  for (const c of s.categories) {
+    const list = s.mods.filter((m) => m.category === c.id &&
+      (!query || (m.name + " " + m.label + " " + m.description + " " + m.id).toLowerCase().includes(query)));
+    if (!list.length) continue;
+    mods.append(el("h2", {}, c.emoji + " " + c.label));
+    for (const m of list) {
+      const what = el("div", { class: "what" }, el("div", { class: "title" }, m.name),
+        el("div", { class: "desc" }, m.description));
+      if (m.warning) what.append(el("div", { class: "warn" }, "⚠️ " + m.warning));
+      const card = el("div", { class: "card" + (m.on ? " on" : "") },
+        el("div", { class: "row" }, what, switchFor(m.on, (on) => saveMod(m.id, on))));
+      if (m.options.length) card.append(el("div", { class: "opts" }, ...m.options.map(optionRow)));
+      mods.append(card);
+    }
   }
   for (const input of document.querySelectorAll("[data-path]")) input.checked = get(s.settings, input.dataset.path);
   renderUpdate(s.update, s.version, s.os);
@@ -283,18 +266,17 @@ function renderUpdate(u, current, os) {
   if (busy) renderUpdate.timer = setTimeout(load, 1500);
 }
 
-// A mod's main switch is one or more settings.
-const MOD_PATHS = {
-  "logger": ["message_logger.enabled"], "attachments": ["attachments.cache"], "silent-typing": ["silent_typing.enabled"],
-  "typing": ["typing_indicator.dms", "typing_indicator.groups"], "devices": ["platform_indicators.enabled"], "groups": ["mutual_groups.enabled"], "links": ["clean_links.enabled"],
-};
 
 async function put(settings) {
   try { state = await api("PUT", "settings", settings); render(); toast("Saved ✓"); }
   catch (e) { toast("Not saved: " + e.message, true); await load(); }
 }
 function save(path, value) { const next = structuredClone(state.settings); set(next, path, value); put(next); }
-function saveMod(id, on) { const next = structuredClone(state.settings); for (const p of MOD_PATHS[id] || []) set(next, p, on); put(next); }
+async function saveMod(id, on) {
+  try { state = await api("PUT", "mod", { id, on }); render(); toast("Saved ✓"); }
+  catch (e) { toast("Not saved: " + e.message, true); await load(); }
+}
+$("search").addEventListener("input", () => { if (state) render(); });
 
 async function load() {
   try { state = await api("GET", "settings"); render(); $("app").hidden = false; $("error").style.display = "none"; }
@@ -335,9 +317,29 @@ $("upd-action").addEventListener("click", async (e) => {
 $("restart").addEventListener("click", async () => {
   try { await api("POST", "restart-discord"); toast("Restarting Discord…"); } catch (e) { toast("Failed: " + e.message, true); }
 });
+// History: deleted and edited messages kept by cinder, searchable.
+async function searchHistory() {
+  const q = $("hist-q").value.trim();
+  let data;
+  try { data = await api("GET", "history?q=" + encodeURIComponent(q)); } catch (e) { return; }
+  const box = $("hist"); box.replaceChildren();
+  if (!data.items.length) { box.append(el("div", { class: "hist-empty" }, q ? "Nothing found." : "Nothing kept yet.")); return; }
+  for (const m of data.items) {
+    const link = `https://discord.com/channels/${m.guild_id || "@me"}/${m.channel_id}/${m.id}`;
+    const meta = el("div", { class: "hist-meta" }, el("b", {}, m.author), " · " + m.place + " · " + new Date(m.time * 1000).toLocaleString() + " ",
+      el("a", { href: link, target: "_blank", rel: "noopener noreferrer" }, "open"));
+    if (m.deleted) meta.append(el("span", { class: "badge del" }, "deleted"));
+    if (m.edited) meta.append(el("span", { class: "badge ed" }, "edited"));
+    const item = el("div", { class: "hist-item" }, meta, el("div", { class: "hist-text" + (m.deleted ? " del" : "") }, m.content || "(no text)"));
+    for (const old of m.previous) item.append(el("div", { class: "hist-old" }, "↳ " + old));
+    box.append(item);
+  }
+}
+let histTimer;
+$("hist-q").addEventListener("input", () => { clearTimeout(histTimer); histTimer = setTimeout(searchHistory, 250); });
 // Changes made from the tray menu or with !cinder show up here too.
 document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
-load();
+load().then(searchHistory);
 </script>
 </body>
 </html>

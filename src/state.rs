@@ -43,6 +43,16 @@ pub struct Session {
     pub typing: HashMap<u64, HashMap<u64, Instant>>,
     /// The other person of each 1:1 DM (channel → user).
     pub dm_recipients: HashMap<u64, u64>,
+    /// Servers: what each one has, for the mods that need it.
+    pub guilds: crate::plugins::guilds::Guilds,
+    /// What you are doing (games, Spotify…), from SESSIONS_REPLACE.
+    pub own_activities: Vec<Value>,
+    /// Friends, blocked people, voice channels, sessions (received mods).
+    pub received: crate::plugins::received::State,
+    /// Your presence as Phoenix sends it, and what the status mods add.
+    pub status: crate::plugins::status::State,
+    /// Unread channels, roles, your voice channel (action mods).
+    pub actions: crate::plugins::actions::State,
 }
 
 /// Event to send to Phoenix on the gateway (type, data).
@@ -78,6 +88,10 @@ pub struct App {
     notices: Mutex<Vec<(String, String)>>,
     /// Set to make cinder quit: the tray loop looks at it every second.
     pub quit: AtomicBool,
+    /// Phoenix's headers, for the API calls of the mods.
+    pub api_auth: crate::discord_api::Auth,
+    /// Channel to send our own payloads to Discord on the gateway.
+    pub upstream: Mutex<Option<UnboundedSender<Value>>>,
 }
 
 fn random_token() -> String {
@@ -135,6 +149,8 @@ impl App {
             updates: crate::update::Updater::new(),
             notices: Mutex::new(Vec::new()),
             quit: AtomicBool::new(false),
+            api_auth: Default::default(),
+            upstream: Mutex::new(None),
         }))
     }
 

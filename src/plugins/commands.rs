@@ -48,9 +48,10 @@ pub const HELP: &str = "\
 • 💻 📱 🌐 🎮 after a name show which devices someone is using.
 • Profiles list the group DMs you share. `!cinder groups` lists them all here (in a DM), or `!cinder groups @someone`.
 • Trackers (utm_*, fbclid, si…) are removed from the links you send.
+• `;;name` inserts a saved text (tag), `[18:30]` becomes a timestamp in everyone's time zone.
 • `!cinder mods` lists the mods, `!cinder off typing` / `!cinder on typing` switches one, `!cinder settings` opens every option.
 • `!cinder version` shows cinder's version, `!cinder update` installs a new one (cinder also tells you when one is out).
--# Also from the cinder icon near the clock. This message is only visible to you.";
+-# Easier: type `/cinder menu` for buttons, or right-click a message → Apps → cinder. This message is only visible to you.";
 
 pub fn is_trash_emoji(emoji: &str) -> bool {
     emoji.trim_end_matches('\u{fe0f}') == "🗑"
@@ -200,10 +201,10 @@ fn update_command(app: &Arc<App>) -> String {
 }
 
 /// Every mod, on or off, and how to switch them.
-fn mods_message(app: &App) -> String {
+pub fn mods_message(app: &App) -> String {
     let cfg = app.cfg();
     let mut text = String::from("**cinder mods**\n");
-    for m in Mod::ALL {
+    for m in Mod::all() {
         let mark = if m.is_on(&cfg) { "✅" } else { "⬜" };
         text.push_str(&format!("{mark} `{}` {}\n", m.id(), m.label()));
     }
@@ -211,13 +212,13 @@ fn mods_message(app: &App) -> String {
     text
 }
 
-fn next_snowflake() -> u64 {
+pub fn next_snowflake() -> u64 {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let ms = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(DISCORD_EPOCH_MS);
     ((ms.saturating_sub(DISCORD_EPOCH_MS)) << 22) | (COUNTER.fetch_add(1, Ordering::Relaxed) & 0x3f_ffff)
 }
 
-fn now_rfc3339() -> String {
+pub fn now_rfc3339() -> String {
     time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).unwrap_or_default()
 }
 
@@ -288,13 +289,13 @@ mod tests {
         let app = App::for_tests();
         let (text, _) = run(&app, 1, "!cinder off typing").unwrap();
         assert!(text.contains("off"), "{text}");
-        assert!(!Mod::TypingIndicator.is_on(&app.cfg()));
+        assert!(!Mod::find("typing").unwrap().is_on(&app.cfg()));
         run(&app, 1, "!cinder ON Typing").unwrap();
-        assert!(Mod::TypingIndicator.is_on(&app.cfg()));
+        assert!(Mod::find("typing").unwrap().is_on(&app.cfg()));
         let (text, _) = run(&app, 1, "!cinder off nothing").unwrap();
         assert!(text.contains("Unknown mod"), "{text}");
         let (text, _) = run(&app, 1, "!cinder mods").unwrap();
-        assert_eq!(text.matches('✅').count() + text.matches('⬜').count(), Mod::ALL.len());
+        assert_eq!(text.matches('✅').count() + text.matches('⬜').count(), Mod::all().count());
     }
 
     #[test]

@@ -216,16 +216,30 @@ where
     let (mut upstream_tx, mut upstream_rx) = upstream.split();
     let mut pipeline = Pipeline::new(compression, transparent)?;
 
+    // Payloads cinder sends to Discord itself (its own presence updates).
+    let (upstream_inject_tx, mut upstream_inject_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
     let to_discord = async {
-        while let Some(msg) = client_rx.next().await {
-            let msg = msg?;
-            match msg {
-                Message::Text(_) | Message::Binary(_) => upstream_tx.send(msg).await?,
-                Message::Close(frame) => {
-                    upstream_tx.send(Message::Close(frame)).await.ok();
-                    break;
+        loop {
+            tokio::select! {
+                msg = client_rx.next() => {
+                    let Some(msg) = msg else { break };
+                    match msg? {
+                        // Phoenix's presence updates go through the status mods.
+                        Message::Text(text) => {
+                            let out = crate::plugins::status::from_phoenix(app, &text).unwrap_or(text);
+                            upstream_tx.send(Message::Text(out)).await?;
+                        }
+                        msg @ Message::Binary(_) => upstream_tx.send(msg).await?,
+                        Message::Close(frame) => {
+                            upstream_tx.send(Message::Close(frame)).await.ok();
+                            break;
+                        }
+                        _ => {}
+                    }
                 }
-                _ => {}
+                Some(payload) = upstream_inject_rx.recv() => {
+                    upstream_tx.send(Message::Text(payload.to_string())).await?;
+                }
             }
         }
         anyhow::Ok(())
@@ -246,6 +260,7 @@ where
                             if pipeline.session_ready && !registered {
                                 // This connection becomes the target of injected events.
                                 *app.injector.lock().unwrap() = Some(inject_tx.clone());
+                                *app.upstream.lock().unwrap() = Some(upstream_inject_tx.clone());
                                 registered = true;
                             }
                         }
@@ -274,6 +289,10 @@ where
     let mut injector = app.injector.lock().unwrap();
     if injector.as_ref().is_some_and(|tx| tx.same_channel(&inject_tx)) {
         *injector = None;
+    }
+    let mut upstream = app.upstream.lock().unwrap();
+    if upstream.as_ref().is_some_and(|tx| tx.same_channel(&upstream_inject_tx)) {
+        *upstream = None;
     }
     result
 }
