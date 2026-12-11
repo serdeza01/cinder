@@ -1,0 +1,263 @@
+//! Base SQLite locale : messages vus, anciennes versions et suppressions.
+//!
+//! On n'y stocke que ce que Discord a envoyé (jamais le contenu « décoré »
+//! affiché dans Phoenix).
+
+use std::path::Path;
+use std::sync::Mutex;
+
+use anyhow::Result;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::Value;
+
+use crate::util::{now_secs, snowflake};
+
+const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS messages (
+    id          INTEGER PRIMARY KEY,
+    channel_id  INTEGER NOT NULL,
+    content     TEXT    NOT NULL,
+    json        TEXT    NOT NULL,
+    seen_at     INTEGER NOT NULL,
+    deleted_at  INTEGER
+);
+CREATE INDEX IF NOT EXISTS messages_channel ON messages(channel_id, id);
+CREATE TABLE IF NOT EXISTS edits (
+    seq         INTEGER PRIMARY KEY AUTOINCREMENT,
+    message_id  INTEGER NOT NULL,
+    content     TEXT    NOT NULL,
+    edited_at   INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS edits_message ON edits(message_id, seq);
+"#;
+
+#[derive(Debug, Clone)]
+pub struct Stored {
+    pub id: u64,
+    pub channel_id: u64,
+    pub content: String,
+    pub json: Value,
+    pub deleted: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Observed {
+    Inserted,
+    Unchanged,
+    Edited { old: String },
+    /// Message inconnu et incomplet (ex. mise à jour partielle) : rien enregistré.
+    Skipped,
+    /// Déjà marqué supprimé : on n'y touche plus.
+    Deleted,
+}
+
+pub struct Store {
+    conn: Mutex<Connection>,
+}
+
+impl Store {
+    pub fn open(path: &Path) -> Result<Self> {
+        Self::init(Connection::open(path)?)
+    }
+
+    #[cfg(test)]
+    pub fn open_in_memory() -> Result<Self> {
+        Self::init(Connection::open_in_memory()?)
+    }
+
+    fn init(conn: Connection) -> Result<Self> {
+        conn.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.execute_batch(SCHEMA)?;
+        Ok(Self { conn: Mutex::new(conn) })
+    }
+
+    pub fn get(&self, id: u64) -> Result<Option<Stored>> {
+        let conn = self.conn.lock().unwrap();
+        get_in(&conn, id)
+    }
+
+    /// Enregistre un message reçu (gateway ou API) et détecte les modifications.
+    pub fn observe(&self, msg: &Value) -> Result<Observed> {
+        let Some(id) = snowflake(&msg["id"]) else { return Ok(Observed::Skipped) };
+        let content = msg.get("content").and_then(Value::as_str);
+        let conn = self.conn.lock().unwrap();
+        let now = now_secs();
+
+        match get_in(&conn, id)? {
+            Some(stored) if stored.deleted => Ok(Observed::Deleted),
+            Some(stored) => {
+                let merged = merge(&stored.json, msg);
+                match content {
+                    Some(new) if new != stored.content => {
+                        conn.execute(
+                            "INSERT INTO edits (message_id, content, edited_at) VALUES (?1, ?2, ?3)",
+                            params![id as i64, stored.content, now],
+                        )?;
+                        conn.execute(
+                            "UPDATE messages SET content = ?2, json = ?3 WHERE id = ?1",
+                            params![id as i64, new, merged.to_string()],
+                        )?;
+                        Ok(Observed::Edited { old: stored.content })
+                    }
+                    _ => {
+                        conn.execute(
+                            "UPDATE messages SET json = ?2 WHERE id = ?1",
+                            params![id as i64, merged.to_string()],
+                        )?;
+                        Ok(Observed::Unchanged)
+                    }
+                }
+            }
+            None => {
+                let (Some(channel_id), Some(content)) = (snowflake(&msg["channel_id"]), content) else {
+                    return Ok(Observed::Skipped);
+                };
+                if msg.get("author").is_none() {
+                    return Ok(Observed::Skipped);
+                }
+                conn.execute(
+                    "INSERT OR IGNORE INTO messages (id, channel_id, content, json, seen_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![id as i64, channel_id as i64, content, msg.to_string(), now],
+                )?;
+                Ok(Observed::Inserted)
+            }
+        }
+    }
+
+    /// Anciennes versions du message, de la plus ancienne à la plus récente.
+    pub fn history(&self, id: u64) -> Result<Vec<String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare_cached("SELECT content FROM edits WHERE message_id = ?1 ORDER BY seq")?;
+        let rows = stmt.query_map(params![id as i64], |r| r.get::<_, String>(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Marque le message supprimé et le renvoie (s'il était connu).
+    pub fn mark_deleted(&self, id: u64) -> Result<Option<Stored>> {
+        let conn = self.conn.lock().unwrap();
+        let Some(mut stored) = get_in(&conn, id)? else { return Ok(None) };
+        if !stored.deleted {
+            conn.execute(
+                "UPDATE messages SET deleted_at = ?2 WHERE id = ?1",
+                params![id as i64, now_secs()],
+            )?;
+            stored.deleted = true;
+        }
+        Ok(Some(stored))
+    }
+
+    /// Messages supprimés d'un salon dont l'id est dans `[lo, hi]` (bornes optionnelles).
+    pub fn deleted_in_range(&self, channel_id: u64, lo: Option<u64>, hi: Option<u64>, limit: usize) -> Result<Vec<Stored>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, channel_id, content, json, deleted_at FROM messages
+             WHERE channel_id = ?1 AND deleted_at IS NOT NULL AND id >= ?2 AND id <= ?3
+             ORDER BY id DESC LIMIT ?4",
+        )?;
+        let rows = stmt.query_map(
+            params![
+                channel_id as i64,
+                lo.map(|v| v as i64).unwrap_or(0),
+                hi.map(|v| v as i64).unwrap_or(i64::MAX),
+                limit as i64
+            ],
+            row_to_stored,
+        )?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Supprime les vieux messages. Renvoie le nombre de lignes effacées.
+    pub fn prune(&self, retention_days: u32, log_retention_days: u32) -> Result<usize> {
+        let conn = self.conn.lock().unwrap();
+        let now = now_secs();
+        let plain_cutoff = now - i64::from(retention_days) * 86_400;
+        let log_cutoff = now - i64::from(log_retention_days) * 86_400;
+        let mut n = conn.execute(
+            "DELETE FROM messages WHERE deleted_at IS NULL AND seen_at < ?1
+             AND id NOT IN (SELECT message_id FROM edits)",
+            params![plain_cutoff],
+        )?;
+        n += conn.execute(
+            "DELETE FROM edits WHERE message_id IN (SELECT id FROM messages WHERE seen_at < ?1)",
+            params![log_cutoff],
+        )?;
+        n += conn.execute("DELETE FROM messages WHERE seen_at < ?1", params![log_cutoff])?;
+        Ok(n)
+    }
+}
+
+fn get_in(conn: &Connection, id: u64) -> Result<Option<Stored>> {
+    let mut stmt = conn.prepare_cached("SELECT id, channel_id, content, json, deleted_at FROM messages WHERE id = ?1")?;
+    Ok(stmt.query_row(params![id as i64], row_to_stored).optional()?)
+}
+
+fn row_to_stored(r: &rusqlite::Row<'_>) -> rusqlite::Result<Stored> {
+    let json: String = r.get(3)?;
+    Ok(Stored {
+        id: r.get::<_, i64>(0)? as u64,
+        channel_id: r.get::<_, i64>(1)? as u64,
+        content: r.get(2)?,
+        json: serde_json::from_str(&json).unwrap_or(Value::Null),
+        deleted: r.get::<_, Option<i64>>(4)?.is_some(),
+    })
+}
+
+/// Fusion superficielle : les champs de `patch` remplacent ceux de `base`.
+fn merge(base: &Value, patch: &Value) -> Value {
+    match (base, patch) {
+        (Value::Object(b), Value::Object(p)) => {
+            let mut out = b.clone();
+            for (k, v) in p {
+                out.insert(k.clone(), v.clone());
+            }
+            Value::Object(out)
+        }
+        _ => patch.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn msg(id: &str, content: &str) -> Value {
+        json!({"id": id, "channel_id": "10", "content": content, "author": {"id": "5", "username": "bob"}})
+    }
+
+    #[test]
+    fn records_edits_and_deletes() {
+        let store = Store::open_in_memory().unwrap();
+        assert_eq!(store.observe(&msg("100", "salut")).unwrap(), Observed::Inserted);
+        assert_eq!(store.observe(&msg("100", "salut")).unwrap(), Observed::Unchanged);
+        assert_eq!(
+            store.observe(&msg("100", "salut toi")).unwrap(),
+            Observed::Edited { old: "salut".into() }
+        );
+        store.observe(&msg("100", "bye")).unwrap();
+        assert_eq!(store.history(100).unwrap(), vec!["salut".to_string(), "salut toi".to_string()]);
+
+        // Mise à jour partielle (embed) : pas une modification.
+        assert_eq!(store.observe(&json!({"id": "100", "embeds": []})).unwrap(), Observed::Unchanged);
+
+        let deleted = store.mark_deleted(100).unwrap().unwrap();
+        assert!(deleted.deleted);
+        assert_eq!(deleted.content, "bye");
+        assert_eq!(store.observe(&msg("100", "zzz")).unwrap(), Observed::Deleted);
+
+        store.observe(&msg("200", "autre")).unwrap();
+        store.mark_deleted(200).unwrap();
+        let all = store.deleted_in_range(10, None, None, 10).unwrap();
+        assert_eq!(all.iter().map(|s| s.id).collect::<Vec<_>>(), vec![200, 100]);
+        let some = store.deleted_in_range(10, Some(150), None, 10).unwrap();
+        assert_eq!(some.len(), 1);
+    }
+
+    #[test]
+    fn unknown_partial_update_is_skipped() {
+        let store = Store::open_in_memory().unwrap();
+        assert_eq!(store.observe(&json!({"id": "1", "channel_id": "2"})).unwrap(), Observed::Skipped);
+        assert!(store.mark_deleted(1).unwrap().is_none());
+    }
+}

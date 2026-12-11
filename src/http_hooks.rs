@@ -1,0 +1,291 @@
+//! Requêtes HTTPS déchiffrées : relais vers Discord, avec les modifications
+//! des plugins sur quelques routes.
+
+use std::convert::Infallible;
+use std::sync::Arc;
+
+use anyhow::Result;
+use bytes::Bytes;
+use futures_util::TryStreamExt;
+use http::header::{self, HeaderName};
+use http::{HeaderMap, Method, Request, Response, StatusCode};
+use http_body_util::combinators::UnsyncBoxBody;
+use http_body_util::{BodyExt, Full, StreamBody};
+use hyper::body::{Frame, Incoming};
+use tracing::{debug, info, warn};
+
+use crate::cdn_cache::AttachmentKey;
+use crate::plugins::{message_logger, mutual_groups, silent_typing};
+use crate::state::App;
+
+pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
+pub type Body = UnsyncBoxBody<Bytes, BoxError>;
+
+pub fn full(bytes: impl Into<Bytes>) -> Body {
+    Full::new(bytes.into())
+        .map_err(|never: Infallible| -> BoxError { match never {} })
+        .boxed_unsync()
+}
+
+pub fn empty() -> Body {
+    full(Bytes::new())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Route {
+    Typing { channel_id: u64 },
+    MessageList { channel_id: u64 },
+    Profile { user_id: u64 },
+    Attachment(AttachmentKey),
+    Other,
+}
+
+fn is_api_host(host: &str) -> bool {
+    matches!(host, "discord.com" | "ptb.discord.com" | "canary.discord.com")
+}
+
+fn is_cdn_host(host: &str) -> bool {
+    matches!(host, "cdn.discordapp.com" | "media.discordapp.net")
+}
+
+/// `/api/v9/channels/1` → `/channels/1`.
+fn strip_api_prefix(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix("/api")?;
+    if let Some(after_v) = rest.strip_prefix("/v") {
+        let end = after_v.find('/').unwrap_or(after_v.len());
+        if end > 0 && after_v[..end].bytes().all(|b| b.is_ascii_digit()) {
+            return Some(&after_v[end..]);
+        }
+    }
+    Some(rest)
+}
+
+impl Route {
+    pub fn classify(host: &str, method: &Method, path: &str, query: Option<&str>) -> Route {
+        if is_api_host(host) {
+            let Some(rest) = strip_api_prefix(path) else { return Route::Other };
+            let segs: Vec<&str> = rest.trim_matches('/').split('/').collect();
+            let id = |s: &str| s.parse::<u64>().ok();
+            return match (method.as_str(), segs.as_slice()) {
+                ("POST", ["channels", c, "typing"]) => id(c).map_or(Route::Other, |channel_id| Route::Typing { channel_id }),
+                ("GET", ["channels", c, "messages"]) => id(c).map_or(Route::Other, |channel_id| Route::MessageList { channel_id }),
+                ("GET", ["users", u, "profile"]) => id(u).map_or(Route::Other, |user_id| Route::Profile { user_id }),
+                _ => Route::Other,
+            };
+        }
+        if is_cdn_host(host) && method == Method::GET {
+            if let Some(key) = AttachmentKey::from_request(host, path, query) {
+                return Route::Attachment(key);
+            }
+        }
+        Route::Other
+    }
+
+    /// Routes dont on réécrit la réponse JSON (on demande alors une réponse non compressée).
+    fn rewrites_json(&self, app: &App) -> bool {
+        match self {
+            Route::MessageList { .. } => app.cfg.message_logger.enabled,
+            Route::Profile { .. } => app.cfg.mutual_groups.enabled,
+            _ => false,
+        }
+    }
+}
+
+fn is_hop_by_hop(name: &HeaderName) -> bool {
+    matches!(
+        name.as_str(),
+        "connection"
+            | "keep-alive"
+            | "proxy-authenticate"
+            | "proxy-authorization"
+            | "proxy-connection"
+            | "te"
+            | "trailer"
+            | "transfer-encoding"
+            | "upgrade"
+    )
+}
+
+pub async fn handle(req: Request<Incoming>, host: String, app: Arc<App>) -> Result<Response<Body>> {
+    let (parts, body) = req.into_parts();
+    let path = parts.uri.path().to_string();
+    let query = parts.uri.query().map(str::to_string);
+    let route = Route::classify(&host, &parts.method, &path, query.as_deref());
+    if app.verbose {
+        debug!(target: "cinder::http", "{} {host}{path}", parts.method);
+    }
+    if is_api_host(&host) {
+        mutual_groups::maybe_refresh_private_channels(&app, &parts.headers);
+    }
+
+    if let Route::Typing { channel_id } = route {
+        if silent_typing::should_block(&app, channel_id) {
+            return Ok(Response::builder().status(StatusCode::NO_CONTENT).body(empty())?);
+        }
+    }
+
+    let rewrite = route.rewrites_json(&app);
+    let body_bytes = body.collect().await?.to_bytes();
+    let path_and_query = parts.uri.path_and_query().map(|p| p.as_str()).unwrap_or("/");
+    let url = format!("https://{host}{path_and_query}");
+
+    let mut upstream_req = app.http.request(parts.method.clone(), &url);
+    for (name, value) in parts.headers.iter() {
+        if is_hop_by_hop(name) || name == header::HOST || name == header::CONTENT_LENGTH {
+            continue;
+        }
+        if rewrite && name == header::ACCEPT_ENCODING {
+            continue;
+        }
+        upstream_req = upstream_req.header(name, value);
+    }
+    if rewrite {
+        upstream_req = upstream_req.header(header::ACCEPT_ENCODING, "identity");
+    }
+    if !(body_bytes.is_empty() && matches!(parts.method, Method::GET | Method::HEAD)) {
+        upstream_req = upstream_req.body(body_bytes);
+    }
+
+    let upstream = match upstream_req.send().await {
+        Ok(resp) => resp,
+        Err(e) => {
+            if let Route::Attachment(key) = &route {
+                if let Some(resp) = cached_attachment(&app, key) {
+                    return Ok(resp);
+                }
+            }
+            return Err(e.into());
+        }
+    };
+    let status = upstream.status();
+
+    match &route {
+        Route::MessageList { channel_id } if rewrite && status.is_success() && !is_encoded(upstream.headers()) => {
+            let headers = upstream.headers().clone();
+            let bytes = upstream.bytes().await?;
+            let patched = message_logger::patch_message_list(&app, *channel_id, query.as_deref(), &bytes)
+                .unwrap_or_else(|e| {
+                    warn!("message logger (historique) : {e:#}");
+                    None
+                });
+            json_response(status, &headers, patched.map(Bytes::from).unwrap_or(bytes))
+        }
+        Route::Profile { user_id } if rewrite && status.is_success() && !is_encoded(upstream.headers()) => {
+            let headers = upstream.headers().clone();
+            let bytes = upstream.bytes().await?;
+            let patched = mutual_groups::patch_profile(&app, *user_id, &bytes).unwrap_or_else(|e| {
+                warn!("groupes en commun : {e:#}");
+                None
+            });
+            json_response(status, &headers, patched.map(Bytes::from).unwrap_or(bytes))
+        }
+        Route::Attachment(key) if app.attachments.enabled() => {
+            let cacheable = status == StatusCode::OK
+                && !parts.headers.contains_key(header::RANGE)
+                && !is_encoded(upstream.headers())
+                && upstream
+                    .content_length()
+                    .is_some_and(|len| len <= app.attachments.max_file_bytes());
+            if cacheable {
+                let headers = upstream.headers().clone();
+                let bytes = upstream.bytes().await?;
+                let ct = headers
+                    .get(header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("application/octet-stream");
+                if let Err(e) = app.attachments.store(key, ct, &bytes) {
+                    debug!("cache pièce jointe : {e}");
+                }
+                return bytes_response(status, &headers, bytes);
+            }
+            if matches!(status, StatusCode::NOT_FOUND | StatusCode::FORBIDDEN | StatusCode::GONE) {
+                if let Some(resp) = cached_attachment(&app, key) {
+                    return Ok(resp);
+                }
+            }
+            passthrough(upstream)
+        }
+        _ => passthrough(upstream),
+    }
+}
+
+fn is_encoded(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::CONTENT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| !v.eq_ignore_ascii_case("identity"))
+}
+
+fn cached_attachment(app: &App, key: &AttachmentKey) -> Option<Response<Body>> {
+    let (ct, bytes) = app.attachments.lookup(key)?;
+    info!("🖼️  pièce jointe supprimée servie depuis le cache ({})", key.attachment_id);
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, ct)
+        .header(header::CONTENT_LENGTH, bytes.len())
+        .header(header::CACHE_CONTROL, "private, max-age=86400")
+        .body(full(bytes))
+        .ok()
+}
+
+fn copy_headers(builder: http::response::Builder, headers: &HeaderMap, drop_body_headers: bool) -> http::response::Builder {
+    let mut builder = builder;
+    for (name, value) in headers {
+        if is_hop_by_hop(name) {
+            continue;
+        }
+        if drop_body_headers && (name == header::CONTENT_LENGTH || name == header::CONTENT_ENCODING) {
+            continue;
+        }
+        builder = builder.header(name, value);
+    }
+    builder
+}
+
+fn json_response(status: StatusCode, headers: &HeaderMap, body: Bytes) -> Result<Response<Body>> {
+    bytes_response(status, headers, body)
+}
+
+fn bytes_response(status: StatusCode, headers: &HeaderMap, body: Bytes) -> Result<Response<Body>> {
+    let builder = copy_headers(Response::builder().status(status), headers, true)
+        .header(header::CONTENT_LENGTH, body.len());
+    Ok(builder.body(full(body))?)
+}
+
+fn passthrough(upstream: reqwest::Response) -> Result<Response<Body>> {
+    let builder = copy_headers(Response::builder().status(upstream.status()), upstream.headers(), false);
+    let stream = upstream
+        .bytes_stream()
+        .map_ok(Frame::data)
+        .map_err(|e| -> BoxError { Box::new(e) });
+    Ok(builder.body(BodyExt::boxed_unsync(StreamBody::new(stream)))?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_routes() {
+        let get = Method::GET;
+        let post = Method::POST;
+        assert_eq!(
+            Route::classify("discord.com", &post, "/api/v9/channels/123/typing", None),
+            Route::Typing { channel_id: 123 }
+        );
+        assert_eq!(
+            Route::classify("discord.com", &get, "/api/v10/channels/123/messages", Some("limit=50")),
+            Route::MessageList { channel_id: 123 }
+        );
+        assert_eq!(
+            Route::classify("discord.com", &get, "/api/users/42/profile", Some("with_mutual_guilds=true")),
+            Route::Profile { user_id: 42 }
+        );
+        assert_eq!(Route::classify("discord.com", &get, "/api/v9/users/@me/profile", None), Route::Other);
+        assert_eq!(Route::classify("discord.com", &post, "/api/v9/channels/123/messages", None), Route::Other);
+        assert!(matches!(
+            Route::classify("cdn.discordapp.com", &get, "/attachments/1/2/a.png", None),
+            Route::Attachment(_)
+        ));
+    }
+}

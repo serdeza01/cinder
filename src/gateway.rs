@@ -1,0 +1,235 @@
+//! Relais du WebSocket gateway entre Phoenix et Discord.
+//!
+//! Phoenix ↔ (WebSocket serveur) cinder (WebSocket client) ↔ gateway.discord.gg
+//!
+//! Le sens Discord → Phoenix est décompressé, passé aux plugins puis
+//! recompressé avec le même algorithme. Le sens Phoenix → Discord est relayé
+//! tel quel.
+
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+
+use anyhow::{Context, Result};
+use futures_util::{SinkExt, StreamExt};
+use http::header::{self, HeaderName};
+use http::{Request, Response, StatusCode};
+use hyper::body::Incoming;
+use hyper_util::rt::TokioIo;
+use rustls::pki_types::ServerName;
+use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
+use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::WebSocketStream;
+use tracing::{info, warn};
+
+use crate::codec::{Compression, Deflater, Inflater};
+use crate::http_hooks::{empty, Body};
+use crate::plugins;
+use crate::state::App;
+use crate::util::query_params;
+
+pub fn is_upgrade(req: &Request<Incoming>) -> bool {
+    req.headers()
+        .get(header::UPGRADE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.eq_ignore_ascii_case("websocket"))
+}
+
+fn ws_config() -> WebSocketConfig {
+    let mut cfg = WebSocketConfig::default();
+    cfg.max_message_size = Some(512 << 20);
+    cfg.max_frame_size = Some(128 << 20);
+    cfg
+}
+
+/// En-têtes du client recopiés vers Discord (on ne négocie ni extension ni sous-protocole).
+fn forward_header(name: &HeaderName) -> bool {
+    !matches!(
+        name.as_str(),
+        "host"
+            | "connection"
+            | "upgrade"
+            | "content-length"
+            | "sec-websocket-key"
+            | "sec-websocket-version"
+            | "sec-websocket-extensions"
+            | "sec-websocket-protocol"
+            | "sec-websocket-accept"
+            | "proxy-connection"
+            | "proxy-authorization"
+    )
+}
+
+pub async fn handle_upgrade(mut req: Request<Incoming>, host: String, app: Arc<App>) -> Result<Response<Body>> {
+    let key = req
+        .headers()
+        .get(header::SEC_WEBSOCKET_KEY)
+        .context("Sec-WebSocket-Key manquant")?
+        .clone();
+    let accept = derive_accept_key(key.as_bytes());
+
+    let params = query_params(req.uri().query());
+    let compression = Compression::from_query(params.get("compress").map(String::as_str));
+    let encoding = params.get("encoding").cloned().unwrap_or_else(|| "json".to_string());
+    let transparent = encoding != "json" || app.gateway_passthrough.load(Ordering::Relaxed);
+    info!(
+        "gateway : connexion à {host} (v={}, encoding={encoding}, compress={compression:?}){}",
+        params.get("v").map(String::as_str).unwrap_or("?"),
+        if transparent { " en mode transparent" } else { "" }
+    );
+
+    let path_and_query = req.uri().path_and_query().map(|p| p.as_str().to_string()).unwrap_or_else(|| "/".into());
+    let mut upstream_req = format!("wss://{host}{path_and_query}").into_client_request()?;
+    for (name, value) in req.headers() {
+        if forward_header(name) {
+            upstream_req.headers_mut().append(name.clone(), value.clone());
+        }
+    }
+
+    let tcp = TcpStream::connect((host.as_str(), 443)).await?;
+    tcp.set_nodelay(true)?;
+    let tls = app
+        .upstream_tls
+        .connect(ServerName::try_from(host.clone())?, tcp)
+        .await
+        .context("TLS vers le gateway")?;
+    let (upstream, _) = tokio_tungstenite::client_async_with_config(upstream_req, tls, Some(ws_config()))
+        .await
+        .context("handshake WebSocket vers le gateway")?;
+
+    let on_upgrade = hyper::upgrade::on(&mut req);
+    tokio::spawn(async move {
+        match on_upgrade.await {
+            Ok(upgraded) => {
+                let client = WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, Some(ws_config())).await;
+                match relay(client, upstream, compression, transparent, &app).await {
+                    Ok(()) => info!("gateway : connexion fermée"),
+                    Err(e) => warn!("gateway : {e:#}"),
+                }
+            }
+            Err(e) => warn!("gateway : upgrade impossible : {e}"),
+        }
+    });
+
+    Ok(Response::builder()
+        .status(StatusCode::SWITCHING_PROTOCOLS)
+        .header(header::CONNECTION, "Upgrade")
+        .header(header::UPGRADE, "websocket")
+        .header(header::SEC_WEBSOCKET_ACCEPT, accept)
+        .body(empty())?)
+}
+
+/// Transforme les messages Discord → Phoenix.
+struct Pipeline {
+    inflate: Inflater,
+    deflate: Deflater,
+    compression: Compression,
+    transparent: bool,
+    sent_any: bool,
+}
+
+impl Pipeline {
+    fn new(compression: Compression, transparent: bool) -> Result<Self> {
+        Ok(Self {
+            inflate: Inflater::new(compression)?,
+            deflate: Deflater::new(compression)?,
+            compression,
+            transparent,
+            sent_any: false,
+        })
+    }
+
+    fn process(&mut self, app: &Arc<App>, msg: Message) -> Result<Vec<Message>> {
+        if self.transparent {
+            return Ok(vec![msg]);
+        }
+        let data = match &msg {
+            Message::Text(t) => t.as_bytes().to_vec(),
+            Message::Binary(b) => b.clone(),
+            _ => return Ok(vec![msg]),
+        };
+        let payload = match self.inflate.push(&data) {
+            Ok(Some(p)) => p,
+            Ok(None) => return Ok(Vec::new()),
+            Err(e) if !self.sent_any => {
+                // Rien n'a encore été envoyé à Phoenix : on peut basculer en
+                // mode transparent sans casser son décompresseur.
+                warn!("gateway : décompression impossible ({e}), passage en mode transparent");
+                app.gateway_passthrough.store(true, Ordering::Relaxed);
+                self.transparent = true;
+                return Ok(vec![msg]);
+            }
+            Err(e) => {
+                app.gateway_passthrough.store(true, Ordering::Relaxed);
+                return Err(e.context("décompression du gateway"));
+            }
+        };
+
+        let mut out = Vec::new();
+        for p in plugins::on_gateway_payload(app, payload) {
+            out.push(match self.compression {
+                Compression::None => Message::Text(String::from_utf8(p)?),
+                _ => Message::Binary(self.deflate.push(&p)?),
+            });
+        }
+        self.sent_any |= !out.is_empty();
+        Ok(out)
+    }
+}
+
+async fn relay<C, U>(
+    client: WebSocketStream<C>,
+    upstream: WebSocketStream<U>,
+    compression: Compression,
+    transparent: bool,
+    app: &Arc<App>,
+) -> Result<()>
+where
+    C: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    U: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let (mut client_tx, mut client_rx) = client.split();
+    let (mut upstream_tx, mut upstream_rx) = upstream.split();
+    let mut pipeline = Pipeline::new(compression, transparent)?;
+
+    let to_discord = async {
+        while let Some(msg) = client_rx.next().await {
+            let msg = msg?;
+            match msg {
+                Message::Text(_) | Message::Binary(_) => upstream_tx.send(msg).await?,
+                Message::Close(frame) => {
+                    upstream_tx.send(Message::Close(frame)).await.ok();
+                    break;
+                }
+                _ => {}
+            }
+        }
+        anyhow::Ok(())
+    };
+
+    let to_phoenix = async {
+        while let Some(msg) = upstream_rx.next().await {
+            let msg = msg?;
+            match msg {
+                Message::Text(_) | Message::Binary(_) => {
+                    for out in pipeline.process(app, msg)? {
+                        client_tx.send(out).await?;
+                    }
+                }
+                Message::Close(frame) => {
+                    client_tx.send(Message::Close(frame)).await.ok();
+                    break;
+                }
+                _ => {}
+            }
+        }
+        anyhow::Ok(())
+    };
+
+    tokio::select! {
+        r = to_discord => r,
+        r = to_phoenix => r,
+    }
+}
