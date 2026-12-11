@@ -108,6 +108,17 @@ fn commands() -> &'static [Value] {
                     sub("tags", "List your tags (type ;;name in a message to insert one)", json!([])),
                     sub("invite", "Create a friend invite link (only you see it)", json!([])),
                     sub("spotify", "Share the Spotify track you are listening to in this chat", json!([])),
+                    sub(
+                        "activity",
+                        "Show an activity of your choice (without a name: stop it)",
+                        json!([
+                            { "type": 3, "name": "name", "description": "What you do (Minecraft…)", "required": false, "max_length": 128 },
+                            { "type": 3, "name": "kind", "description": "Playing, Listening to…", "required": false,
+                              "choices": [choice("Playing", "playing"), choice("Listening to", "listening"), choice("Watching", "watching"), choice("Competing in", "competing")] },
+                            { "type": 3, "name": "details", "description": "First line", "required": false, "max_length": 128 },
+                            { "type": 3, "name": "state", "description": "Second line", "required": false, "max_length": 128 },
+                        ]),
+                    ),
                     sub("help", "What cinder does and how to use it", json!([])),
                 ]),
             ),
@@ -500,6 +511,26 @@ async fn respond(app: &Arc<App>, payload: &Value) -> Reply {
                         Err(e) => format!("Could not create the invite: {e:#}"),
                     })),
                     "spotify" => Reply::Message(View::text(share_spotify(app, channel_id).await)),
+                    "activity" => {
+                        let text = |name: &str| option(name).and_then(Value::as_str).unwrap_or_default().trim().to_string();
+                        let (name, kind, details, state) = (text("name"), text("kind"), text("details"), text("state"));
+                        settings::update(app, |c| {
+                            c.mods.custom_rpc = !name.is_empty();
+                            if !name.is_empty() {
+                                c.rpc.name = name.clone();
+                                c.rpc.details = details.clone();
+                                c.rpc.state = state.clone();
+                                if !kind.is_empty() {
+                                    c.rpc.kind = kind.clone();
+                                }
+                            }
+                        });
+                        Reply::Message(View::text(if name.is_empty() {
+                            "🎮 Your custom activity is off.".to_string()
+                        } else {
+                            format!("🎮 Others now see you **{}**. `/cinder activity` without a name stops it.", name)
+                        }))
+                    }
                     _ => Reply::Message(home(app, None)),
                 }
             }

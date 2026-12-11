@@ -11,6 +11,7 @@ pub mod outgoing;
 pub mod presence;
 pub mod received;
 pub mod silent_typing;
+pub mod status;
 pub mod typing;
 
 use std::borrow::Cow;

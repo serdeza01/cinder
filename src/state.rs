@@ -49,6 +49,8 @@ pub struct Session {
     pub own_activities: Vec<Value>,
     /// Friends, blocked people, voice channels, sessions (received mods).
     pub received: crate::plugins::received::State,
+    /// Your presence as Phoenix sends it, and what the status mods add.
+    pub status: crate::plugins::status::State,
 }
 
 /// Event to send to Phoenix on the gateway (type, data).
@@ -86,6 +88,8 @@ pub struct App {
     pub quit: AtomicBool,
     /// Phoenix's headers, for the API calls of the mods.
     pub api_auth: crate::discord_api::Auth,
+    /// Channel to send our own payloads to Discord on the gateway.
+    pub upstream: Mutex<Option<UnboundedSender<Value>>>,
 }
 
 fn random_token() -> String {
@@ -144,6 +148,7 @@ impl App {
             notices: Mutex::new(Vec::new()),
             quit: AtomicBool::new(false),
             api_auth: Default::default(),
+            upstream: Mutex::new(None),
         }))
     }
 

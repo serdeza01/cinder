@@ -24,6 +24,9 @@ pub fn update(app: &App, change: impl FnOnce(&mut Config)) {
         || m.timeout_duration != n.timeout_duration
         || m.local_nicknames != n.local_nicknames
         || old.local_names.names != new.local_names.names;
+    if crate::plugins::status::settings_changed(&old, &new) {
+        crate::plugins::status::resend(app);
+    }
     if a.enabled != b.enabled || a.style != b.style || names_changed {
         // Names carry the icons: send them again with or without.
         presence::refresh_names(app);

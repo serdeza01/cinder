@@ -94,6 +94,10 @@ pub struct Config {
     pub fake_nitro: FakeNitroConfig,
     pub local_names: LocalNamesConfig,
     pub keywords: KeywordsConfig,
+    pub activity: ActivityConfig,
+    pub rpc: RpcConfig,
+    pub dnd: DndConfig,
+    pub music: MusicConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -461,6 +465,16 @@ pub struct ModsConfig {
     pub name_history: bool,
     /// Notification when someone mentions you and deletes the message.
     pub ghost_ping_alerts: bool,
+    /// Hides some of your activities from others ([activity]).
+    pub hide_activity: bool,
+    /// Shows an activity of your choice ([rpc]).
+    pub custom_rpc: bool,
+    /// Do not disturb while you play ([dnd]).
+    pub auto_dnd: bool,
+    /// Discord does not set you idle by itself.
+    pub never_idle: bool,
+    /// What you listen to on Last.fm or ListenBrainz ([music]).
+    pub music_presence: bool,
 }
 
 impl Default for ModsConfig {
@@ -490,7 +504,80 @@ impl Default for ModsConfig {
             keyword_alerts: false,
             name_history: true,
             ghost_ping_alerts: true,
+            hide_activity: false,
+            custom_rpc: false,
+            auto_dnd: false,
+            never_idle: false,
+            music_presence: false,
         }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ActivityConfig {
+    pub hide_games: bool,
+    pub hide_music: bool,
+    /// Streaming and watching.
+    pub hide_other: bool,
+}
+
+impl Default for ActivityConfig {
+    fn default() -> Self {
+        Self { hide_games: true, hide_music: false, hide_other: false }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RpcConfig {
+    /// "playing", "listening", "watching" or "competing".
+    pub kind: String,
+    pub name: String,
+    pub details: String,
+    pub state: String,
+    /// Shows for how long it has been going.
+    pub show_elapsed: bool,
+}
+
+impl Default for RpcConfig {
+    fn default() -> Self {
+        Self {
+            kind: "playing".into(),
+            name: String::new(),
+            details: String::new(),
+            state: String::new(),
+            show_elapsed: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DndConfig {
+    /// Status while you play: "dnd", "idle" or "invisible".
+    pub status: String,
+}
+
+impl Default for DndConfig {
+    fn default() -> Self {
+        Self { status: "dnd".into() }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MusicConfig {
+    /// "listenbrainz" or "lastfm".
+    pub service: String,
+    pub username: String,
+    /// Last.fm only (free, from last.fm/api).
+    pub lastfm_api_key: String,
+}
+
+impl Default for MusicConfig {
+    fn default() -> Self {
+        Self { service: "listenbrainz".into(), username: String::new(), lastfm_api_key: String::new() }
     }
 }
 
