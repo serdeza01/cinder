@@ -9,6 +9,11 @@ All notable changes to cinder are listed here. The format follows [Keep a Change
 - **Reminders**: right-click a message → Apps → cinder → **Remind me**: in 1 hour, 3 hours, this evening, tomorrow morning, or when you type (`45m`, `1h30m`, `18:30`, `tomorrow 9:00`, `2026-12-24 10:00`). At that time a notification and a message only you see, in the chat you are in, bring the message back with a link to it. `/cinder reminders`, the panel and the settings page list them; they survive a restart.
 - **Health** on the settings page: when each mod last did something, how often, and the errors caught. A mod that acts almost every day and stops is flagged ⚠️ (also in `/cinder menu`); when it stopped after an update of Discord, a notification says so. Bug reports include it.
 
+### Changed
+- The message logger now keeps **your own messages** too: the ones you delete stay in red, the ones you edit show their previous versions. Turn off **Keep my own messages too** in its options to go back (this option replaces `ignore_self`, which is no longer read).
+- Editing a message that shows previous versions sends only your text: the grey lines are taken out before the edit leaves.
+- Deleting again a message kept after its deletion forgets it (instead of Discord's “Unknown Message” error).
+
 ### Fixed
 - Right-click someone → Apps → cinder → **Write a ReviewDB review** answered “Unknown action” instead of opening the review window.
 

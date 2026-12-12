@@ -183,7 +183,7 @@ pub static MODS: &[ModInfo] = &[
             opt("message_logger.log_deletes", "Keep deleted messages", BOOL),
             opt("message_logger.log_edits", "Show previous versions of edited messages", BOOL),
             opt("message_logger.log_guilds", "In servers too (not only DMs and groups)", BOOL),
-            opt("message_logger.ignore_self", "Ignore my own messages", BOOL),
+            opt("message_logger.log_own", "Keep my own messages too", BOOL),
             opt("message_logger.ignore_bots", "Ignore bots", BOOL),
             opt("message_logger.flag_ghost_pings", "Flag ghost pings (deleted messages that mentioned me)", BOOL),
             opt(
