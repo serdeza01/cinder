@@ -35,7 +35,7 @@ pub fn should_log(app: &App, msg: &Value) -> bool {
         return false;
     }
     let author = &msg["author"];
-    if cfg.ignore_self {
+    if !cfg.log_own {
         if let (Some(author_id), Some(me)) = (snowflake(&author["id"]), app.self_id()) {
             if author_id == me {
                 return false;
@@ -119,7 +119,7 @@ pub fn on_update(app: &Arc<App>, d: &mut Value) -> Result<bool> {
 /// Returns the message to show again (as deleted) if it was known.
 pub fn on_delete(app: &Arc<App>, d: &Value) -> Result<Option<Value>> {
     let Some(id) = snowflake(&d["id"]) else { return Ok(None) };
-    let msg = keep_deleted(app, id, d)?;
+    let msg = keep_deleted(app, id, d, true)?;
     if msg.is_some() {
         info!("🗑️  deleted message kept (channel {})", channel_of(d));
     }
@@ -132,7 +132,7 @@ pub fn on_delete_bulk(app: &Arc<App>, d: &Value) -> Result<(Vec<Value>, Vec<Valu
     let mut remaining = Vec::new();
     for raw_id in d["ids"].as_array().cloned().unwrap_or_default() {
         match snowflake(&raw_id) {
-            Some(id) => match keep_deleted(app, id, d)? {
+            Some(id) => match keep_deleted(app, id, d, true)? {
                 Some(msg) => kept.push(msg),
                 None => remaining.push(raw_id),
             },
@@ -145,7 +145,8 @@ pub fn on_delete_bulk(app: &Arc<App>, d: &Value) -> Result<(Vec<Value>, Vec<Valu
     Ok((kept, remaining))
 }
 
-fn keep_deleted(app: &App, id: u64, event: &Value) -> Result<Option<Value>> {
+/// `alert`: a ghost ping may send a notification.
+fn keep_deleted(app: &App, id: u64, event: &Value, alert: bool) -> Result<Option<Value>> {
     let cfg = app.cfg();
     let cfg = &cfg.message_logger;
     if !cfg.enabled || !cfg.log_deletes {
@@ -163,7 +164,7 @@ fn keep_deleted(app: &App, id: u64, event: &Value) -> Result<Option<Value>> {
         info!("👻 ghost ping kept (channel {})", stored.channel_id);
         let here =
             crate::settings::scopes::config_here(app, Some(stored.channel_id), snowflake(&stored.json["guild_id"]));
-        if here.mods.ghost_ping_alerts {
+        if alert && here.mods.ghost_ping_alerts {
             let author = &stored.json["author"];
             let who = author["global_name"].as_str().or_else(|| author["username"].as_str()).unwrap_or("Someone");
             app.notify(
@@ -184,7 +185,83 @@ fn keep_deleted(app: &App, id: u64, event: &Value) -> Result<Option<Value>> {
     Ok(Some(msg))
 }
 
-/// A deleted message as shown again in Phoenix.
+/// One of your own messages that you just deleted from Phoenix, as it should
+/// be shown again (or `None` if it is not kept). The gateway's deletion may
+/// have come first and marked it already.
+///
+/// Phoenix may take the message off the screen by itself as soon as Discord
+/// confirms the deletion, without waiting for the gateway's deletion (which
+/// cinder turns into an update, too late then). The caller puts it back.
+pub fn deleted_by_you(app: &App, id: u64) -> Result<Option<Value>> {
+    let Some(me) = app.self_id() else { return Ok(None) };
+    let Some(stored) = app.store.get(id)? else { return Ok(None) };
+    if snowflake(&stored.json["author"]["id"]) != Some(me) {
+        return Ok(None);
+    }
+    let mut msg = keep_deleted(app, id, &Value::Null, false)?;
+    if let Some(obj) = msg.as_mut().and_then(Value::as_object_mut) {
+        // Not tied to a message being sent.
+        obj.remove("nonce");
+    }
+    Ok(msg)
+}
+
+/// The previous versions shown above an edited message are part of its text
+/// in Phoenix: editing that message again would send them to Discord. They
+/// are taken out of the edit (`PATCH` body) before it leaves.
+pub fn clean_edit(app: &App, message_id: u64, body: &[u8]) -> Option<Vec<u8>> {
+    let mut v: Value = serde_json::from_slice(body).ok()?;
+    let content = v.get("content")?.as_str()?;
+    let history = app.store.history(message_id).ok()?;
+    let cleaned = strip_versions(content, &history)?;
+    v.as_object_mut()?.insert("content".into(), Value::String(cleaned));
+    debug!("previous versions taken out of an edit");
+    serde_json::to_vec(&v).ok()
+}
+
+/// `content` without the `-# …` lines of previous versions at its start, or
+/// `None` if it does not start with any.
+fn strip_versions(content: &str, history: &[String]) -> Option<String> {
+    let shown: Vec<String> = history.iter().map(|old| format!("-# {}", one_line(old, 300))).collect();
+    let is_version = |line: &str| {
+        let line = line.trim_end_matches('\r');
+        let older = line.strip_prefix("-# … ").is_some_and(|l| l.ends_with(" older version(s)"));
+        older || shown.iter().any(|s| s == line)
+    };
+    let mut rest = content;
+    let mut stripped = false;
+    while !rest.is_empty() {
+        let (line, after) = rest.split_once('\n').unwrap_or((rest, ""));
+        if !is_version(line) {
+            break;
+        }
+        stripped = true;
+        rest = after;
+    }
+    stripped.then(|| rest.to_string())
+}
+
+/// Discord's answer to an edit you made: Phoenix may show it in place of the
+/// gateway's update, so it gets the previous versions too.
+pub fn patch_edit_response(app: &App, body: &[u8]) -> Option<Vec<u8>> {
+    let mut msg: Value = serde_json::from_slice(body).ok()?;
+    let id = snowflake(&msg["id"])?;
+    let cfg = app.cfg();
+    if !cfg.message_logger.log_edits || !should_log(app, &msg) {
+        return None;
+    }
+    app.store.observe(&msg).ok()?;
+    let history = app.store.history(id).ok()?;
+    if history.is_empty() {
+        return None;
+    }
+    let content = msg.get("content")?.as_str()?.to_string();
+    let decorated = decorate(&content, &history, false, &cfg.message_logger, &msg);
+    msg.as_object_mut()?.insert("content".into(), Value::String(decorated));
+    app.health.acted("logger");
+    serde_json::to_vec(&msg).ok()
+}
+
 /// Did this message mention you? Once deleted, it is a "ghost ping".
 pub fn pings(msg: &Value, me: Option<u64>) -> bool {
     let Some(me) = me else { return false };
@@ -197,6 +274,7 @@ pub fn pings(msg: &Value, me: Option<u64>) -> bool {
 
 const GHOST_PING: &str = "👻 ghost ping: you were mentioned";
 
+/// A deleted message as shown again in Phoenix.
 pub fn deleted_view(stored: &Stored, history: &[String], cfg: &MessageLoggerConfig, ghost: bool) -> Value {
     let mut msg = stored.json.clone();
     if cfg.deleted_style == DeletedStyle::Embed {
@@ -532,11 +610,74 @@ mod tests {
     }
 
     #[test]
-    fn own_messages_are_not_logged() {
+    fn own_messages_are_kept_unless_turned_off() {
         let app = App::for_tests();
         app.session.lock().unwrap().self_id = Some(5);
         on_create(&app, &msg("100", "mine")).unwrap();
-        assert!(on_delete(&app, &json!({"id": "100", "channel_id": "10"})).unwrap().is_none());
+        assert!(on_delete(&app, &json!({"id": "100", "channel_id": "10"})).unwrap().is_some());
+
+        app.update_cfg(|c| c.message_logger.log_own = false);
+        on_create(&app, &msg("101", "mine too")).unwrap();
+        assert!(on_delete(&app, &json!({"id": "101", "channel_id": "10"})).unwrap().is_none());
+    }
+
+    #[test]
+    fn your_deletion_is_shown_again_without_nonce() {
+        let app = App::for_tests();
+        app.session.lock().unwrap().self_id = Some(5);
+        let mut mine = msg("100", "oops");
+        mine["nonce"] = json!("123");
+        on_create(&app, &mine).unwrap();
+        on_create(&app, &msg("200", "other")).unwrap();
+        // The gateway's deletion may come first: still shown again.
+        assert!(on_delete(&app, &json!({"id": "100", "channel_id": "10"})).unwrap().is_some());
+        let shown = deleted_by_you(&app, 100).unwrap().unwrap();
+        assert!(shown["content"].as_str().unwrap().contains("oops"));
+        assert!(shown.get("nonce").is_none());
+        assert!(app.store.get(100).unwrap().unwrap().deleted);
+        // Not yours, or unknown: nothing.
+        app.session.lock().unwrap().self_id = Some(6);
+        assert!(deleted_by_you(&app, 200).unwrap().is_none());
+        assert!(deleted_by_you(&app, 999).unwrap().is_none());
+    }
+
+    #[test]
+    fn previous_versions_stay_out_of_edits() {
+        let app = App::for_tests();
+        on_create(&app, &msg("100", "first")).unwrap();
+        let mut edit = msg("100", "second\nline");
+        on_update(&app, &mut edit).unwrap();
+        let shown = edit["content"].as_str().unwrap().to_string();
+        assert_eq!(shown, "-# first\nsecond\nline");
+
+        // Phoenix puts the shown text in the edit box: what leaves is clean.
+        let body = json!({ "content": format!("{shown} again") }).to_string();
+        let cleaned: Value = serde_json::from_slice(&clean_edit(&app, 100, body.as_bytes()).unwrap()).unwrap();
+        assert_eq!(cleaned["content"], "second\nline again");
+        // Text that only looks like a version, or a message without history, is untouched.
+        assert!(clean_edit(&app, 100, json!({ "content": "-# note\nhi" }).to_string().as_bytes()).is_none());
+        assert!(clean_edit(&app, 999, body.as_bytes()).is_none());
+        assert!(clean_edit(&app, 100, b"not json").is_none());
+
+        let older = vec!["a".to_string(), "b".to_string()];
+        assert_eq!(strip_versions("-# … 3 older version(s)\n-# a\n-# b\nnew", &older).unwrap(), "new");
+        assert_eq!(strip_versions("-# a", &older).unwrap(), "");
+        assert!(strip_versions("new\n-# a", &older).is_none());
+    }
+
+    #[test]
+    fn edit_answers_get_previous_versions() {
+        let app = App::for_tests();
+        on_create(&app, &msg("100", "first")).unwrap();
+        // Discord's answer comes before the gateway's update.
+        let answer = msg("100", "second").to_string();
+        let patched: Value = serde_json::from_slice(&patch_edit_response(&app, answer.as_bytes()).unwrap()).unwrap();
+        assert_eq!(patched["content"], "-# first\nsecond");
+        // The update that follows adds no second version.
+        let mut update = msg("100", "second");
+        on_update(&app, &mut update).unwrap();
+        assert_eq!(update["content"], "-# first\nsecond");
+        assert!(patch_edit_response(&app, msg("300", "never seen").to_string().as_bytes()).is_none());
     }
 
     #[test]

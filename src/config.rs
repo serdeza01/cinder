@@ -234,8 +234,9 @@ pub struct MessageLoggerConfig {
     pub enabled: bool,
     pub log_edits: bool,
     pub log_deletes: bool,
-    /// Do not log your own messages (you can still delete yours).
-    pub ignore_self: bool,
+    /// Also keep your own messages (edits and deletions). Replaces
+    /// `ignore_self`, which an older config file may still contain.
+    pub log_own: bool,
     pub ignore_bots: bool,
     /// Also log server messages (otherwise DMs and group DMs only).
     pub log_guilds: bool,
@@ -260,7 +261,7 @@ impl Default for MessageLoggerConfig {
             enabled: true,
             log_edits: true,
             log_deletes: true,
-            ignore_self: true,
+            log_own: true,
             ignore_bots: false,
             log_guilds: true,
             deleted_style: DeletedStyle::Ansi,

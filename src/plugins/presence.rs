@@ -67,14 +67,23 @@ fn remember_user(s: &mut Session, user: &Value) {
 pub struct Decor {
     /// Your local nickname for them, shown instead of their name.
     replace: Option<String>,
-    /// Added after the name (with a leading space).
+    /// Added after their name everywhere (with a leading space).
     suffix: String,
+    /// Added after their name in the server at hand: `suffix` plus what is
+    /// only true there (the owner's crown, a timeout). It goes on the server
+    /// nickname only: Phoenix shows the user's name in DMs and other servers.
+    server_suffix: String,
     /// The mods that added something (for the health page).
     mods: Vec<&'static str>,
 }
 
 impl Decor {
     fn is_empty(&self) -> bool {
+        self.replace.is_none() && self.server_suffix.is_empty()
+    }
+
+    /// Nothing to change on the user's name itself.
+    fn leaves_user_name(&self) -> bool {
         self.replace.is_none() && self.suffix.is_empty()
     }
 }
@@ -101,7 +110,8 @@ fn short_duration(secs: i64) -> String {
 }
 
 /// Everything added to `uid`'s name, in this order: their username, the
-/// crown, a timeout, device icons. `member` is their server member object.
+/// crown, a timeout, device icons. `member` is their server member object;
+/// the crown and the timeout only belong to the server `guild`.
 fn decor_for(
     cfg: &Config,
     s: &Session,
@@ -112,7 +122,8 @@ fn decor_for(
     icons: &str,
 ) -> Decor {
     let replace = local_nickname(cfg, uid);
-    let mut parts: Vec<String> = Vec::new();
+    // (text, only true in this server)
+    let mut parts: Vec<(String, bool)> = Vec::new();
     let mut mods: Vec<&'static str> = Vec::new();
     if replace.is_some() {
         mods.push("nicknames");
@@ -128,13 +139,13 @@ fn decor_for(
                 .or_else(|| known.and_then(|u| u["global_name"].as_str()))
                 .unwrap_or(username);
             if !shown.eq_ignore_ascii_case(username) {
-                parts.push(format!("({username})"));
+                parts.push((format!("({username})"), false));
                 mods.push("usernames");
             }
         }
     }
     if cfg.mods.owner_crown && guild.and_then(|g| s.guilds.by_id.get(&g)).and_then(|g| g.owner_id) == Some(uid) {
-        parts.push("👑".to_string());
+        parts.push(("👑".to_string(), true));
         mods.push("crown");
     }
     if cfg.mods.timeout_duration {
@@ -144,16 +155,19 @@ fn decor_for(
         if let Some(until) = until {
             let left = (until - time::OffsetDateTime::now_utc()).whole_seconds();
             if left > 0 {
-                parts.push(format!("⏳{}", short_duration(left)));
+                parts.push((format!("⏳{}", short_duration(left)), true));
                 mods.push("timeouts");
             }
         }
     }
     if cfg.platform_indicators.on_name() && !icons.is_empty() {
-        parts.push(icons.to_string());
+        parts.push((icons.to_string(), false));
         mods.push("devices");
     }
-    Decor { replace, suffix: if parts.is_empty() { String::new() } else { format!(" {}", parts.join(" ")) }, mods }
+    let joined = |server: bool| -> String {
+        parts.iter().filter(|(_, here)| server || !here).map(|(text, _)| format!(" {text}")).collect()
+    };
+    Decor { replace, suffix: joined(false), server_suffix: joined(true), mods }
 }
 
 /// Does any mod change names?
@@ -165,30 +179,44 @@ fn names_decorated(cfg: &Config) -> bool {
         || (cfg.mods.local_nicknames && !cfg.local_names.names.is_empty())
 }
 
-/// Applies a decoration to the display name (`global_name`, or `username`).
-fn decorate_user_name(user: &mut Value, decor: &Decor) -> bool {
-    if decor.is_empty() {
-        return false;
-    }
-    let base = user["global_name"]
+/// The name Phoenix shows for a user: `global_name`, or `username`.
+fn display_name(user: &Value) -> Option<String> {
+    user["global_name"]
         .as_str()
         .filter(|n| !n.trim().is_empty())
         .or_else(|| user["username"].as_str())
-        .map(str::to_string);
-    let Some(base) = base else { return false };
+        .map(str::to_string)
+}
+
+/// Applies a decoration to the display name (`global_name`, or `username`),
+/// without what only belongs to one server.
+fn decorate_user_name(user: &mut Value, decor: &Decor) -> bool {
+    if decor.leaves_user_name() {
+        return false;
+    }
+    let Some(base) = display_name(user) else { return false };
+    let Some(obj) = user.as_object_mut() else { return false };
     let name = decor.replace.clone().unwrap_or(base);
-    user["global_name"] = Value::String(format!("{name}{}", decor.suffix));
+    obj.insert("global_name".into(), Value::String(format!("{name}{}", decor.suffix)));
     true
 }
 
-/// Same for a server nickname, if there is one.
-fn decorate_nick(member: &mut Value, decor: &Decor) -> bool {
-    let Some(nick) = member["nick"].as_str().filter(|n| !n.is_empty()).map(str::to_string) else { return false };
-    if decor.is_empty() {
-        return false;
-    }
-    let name = decor.replace.clone().unwrap_or(nick);
-    member["nick"] = Value::String(format!("{name}{}", decor.suffix));
+/// Same for the server nickname, with what only belongs to that server. A
+/// member without a nickname gets their name as one to carry the crown or
+/// the timeout. `user` is their user object, as received.
+fn decorate_nick(member: &mut Value, user: &Value, decor: &Decor) -> bool {
+    let nick = member["nick"].as_str().filter(|n| !n.is_empty()).map(str::to_string);
+    let base = match nick {
+        Some(nick) if !decor.is_empty() => nick,
+        None if decor.server_suffix != decor.suffix => match display_name(user) {
+            Some(name) => name,
+            None => return false,
+        },
+        _ => return false,
+    };
+    let Some(obj) = member.as_object_mut() else { return false };
+    let name = decor.replace.clone().unwrap_or(base);
+    obj.insert("nick".into(), Value::String(format!("{name}{}", decor.server_suffix)));
     true
 }
 
@@ -308,11 +336,12 @@ fn walk(s: &mut Session, cfg: &Config, v: &mut Value, guild: Option<u64>, acted:
         }
         let icons = icons_for(s, uid);
         let decor = decor_for(cfg, s, uid, &v["user"], guild, Some(&*v), &icons);
-        if decorate_user_name(&mut v["user"], &decor) {
+        let user = v["user"].clone();
+        if decorate_nick(v, &user, &decor) {
             n += 1;
             acted.extend(&decor.mods);
         }
-        if decorate_nick(v, &decor) {
+        if decorate_user_name(&mut v["user"], &decor) {
             n += 1;
             acted.extend(&decor.mods);
         }
@@ -353,10 +382,12 @@ pub fn decorate_message_author(app: &App, msg: &mut Value) -> bool {
     let guild = snowflake(&msg["guild_id"]);
     let member = msg.get("member").filter(|m| m.is_object()).cloned();
     let decor = decor_for(&cfg, &s, uid, &msg["author"], guild, member.as_ref(), &icons);
-    let mut changed = decorate_user_name(&mut msg["author"], &decor);
+    let mut changed = false;
     if msg["member"].is_object() {
-        changed |= decorate_nick(&mut msg["member"], &decor);
+        let author = msg["author"].clone();
+        changed |= decorate_nick(&mut msg["member"], &author, &decor);
     }
+    changed |= decorate_user_name(&mut msg["author"], &decor);
     if changed {
         for id in &decor.mods {
             app.health.acted(id);
@@ -556,5 +587,55 @@ mod tests {
         let mut msg = json!({"author": {"id": "2", "username": "rick", "global_name": "Rick"}, "content": "yo"});
         assert!(decorate_message_author(&app, &mut msg));
         assert_eq!(msg["author"]["global_name"], "Rick 📱");
+    }
+    #[test]
+    fn the_crown_stays_in_its_server() {
+        let app = App::for_tests();
+        app.update_cfg(|c| {
+            c.mods.owner_crown = true;
+            c.platform_indicators.enabled = true;
+            c.platform_indicators.style = crate::config::PlatformStyle::Name;
+        });
+        {
+            let mut s = app.session.lock().unwrap();
+            s.self_id = Some(1);
+            s.guilds.by_id.insert(10, crate::plugins::guilds::Guild { owner_id: Some(2), ..Default::default() });
+        }
+        let item = |nick: Value| {
+            json!({"guild_id": "10", "ops": [{"op": "SYNC", "items": [
+                {"member": {"nick": nick, "user": {"id": "2", "username": "ann", "global_name": "Ann"},
+                            "presence": {"user": {"id": "2"}, "status": "online", "client_status": {"desktop": "online"}, "activities": []}}}
+            ]}]})
+        };
+        // No nickname: their name becomes one, with the crown; the user's name has no crown.
+        let mut ev = item(Value::Null);
+        assert!(decorate_all(&app, &mut ev) > 0);
+        let member = &ev["ops"][0]["items"][0]["member"];
+        assert_eq!(member["nick"], "Ann 👑 💻");
+        assert_eq!(member["user"]["global_name"], "Ann 💻");
+        // A nickname keeps it.
+        let mut ev = item(json!("Boss"));
+        decorate_all(&app, &mut ev);
+        assert_eq!(ev["ops"][0]["items"][0]["member"]["nick"], "Boss 👑 💻");
+
+        // Their presence in that server, and in DMs: no crown.
+        let mut s = app.session.lock().unwrap();
+        let cfg = app.cfg();
+        let mut p = json!({"user": {"id": "2", "username": "ann", "global_name": "Ann"}, "status": "online",
+                           "client_status": {"desktop": "online"}, "activities": []});
+        handle_presence(&mut s, &cfg, &mut p, Some(10), &mut Acted::new());
+        assert_eq!(p["user"]["global_name"], "Ann 💻");
+        drop(s);
+        assert_eq!(presence_event(&app, 2)["user"]["global_name"], "Ann 💻");
+
+        // Someone else in that server: nothing added to an empty nickname.
+        let mut other = json!({"guild_id": "10", "author": {"id": "3", "username": "bo"}, "member": {"nick": null}, "content": "hi"});
+        assert!(!decorate_message_author(&app, &mut other));
+        assert!(other["member"]["nick"].is_null());
+        // The owner's message: the crown on the member, not on the author.
+        let mut msg = json!({"guild_id": "10", "author": {"id": "2", "username": "ann", "global_name": "Ann"}, "member": {"roles": []}, "content": "yo"});
+        assert!(decorate_message_author(&app, &mut msg));
+        assert_eq!(msg["member"]["nick"], "Ann 👑 💻");
+        assert_eq!(msg["author"]["global_name"], "Ann 💻");
     }
 }
