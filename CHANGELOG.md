@@ -17,6 +17,7 @@ All notable changes to cinder are listed here. The format follows [Keep a Change
 ### Fixed
 - Right-click someone → Apps → cinder → **Write a ReviewDB review** answered “Unknown action” instead of opening the review window.
 - The **owner crown** 👑 (and the timeout ⏳) followed the server owner into your DMs and other servers: they now go on the name shown in that server only.
+- **Show hidden channels** showed nothing: Discord now sends most hidden channels with their name and permissions replaced (“obfuscated”), flagged so that Discord's apps leave them out. They are listed again, as “🔒 hidden”, in their category and place, also when they are created or changed later. Turning the mod off now removes them on the next connection, and channels are no longer locked by mistake when your roles in a server are not known yet.
 
 ## [0.6.0] - 2026-12-11
 

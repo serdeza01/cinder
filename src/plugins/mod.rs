@@ -235,6 +235,12 @@ fn dispatch(app: &Arc<App>, t: &str, v: &mut Value) -> Result<Action> {
             guilds::on_event(app, t, d);
             Ok(if t == "GUILD_CREATE" && risky::reveal_channels(app, d) { Action::Modified } else { Action::Pass })
         }
+        "CHANNEL_CREATE" | "CHANNEL_UPDATE" => {
+            received::on_event(app, t, d);
+            guilds::on_event(app, t, d);
+            mutual_groups::on_channel_event(app, t, d);
+            Ok(if risky::reveal_channel_event(app, d) { Action::Modified } else { Action::Pass })
+        }
         "RELATIONSHIP_ADD" | "RELATIONSHIP_REMOVE" | "VOICE_STATE_UPDATE" | "MESSAGE_ACK" => {
             actions::on_event(app, t, d);
             received::on_event(app, t, d);
