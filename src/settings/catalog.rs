@@ -640,7 +640,7 @@ pub static MODS: &[ModInfo] = &[
         id: "online-alerts",
         name: "Online alerts",
         label: "Tell me when chosen people come online",
-        description: "A notification when someone you chose comes online. Choose them with right-click → Apps → cinder → About them → Online alerts. Someone back within 5 minutes is not announced again.",
+        description: "A notification when someone you chose comes online. Choose them with right-click → Apps → cinder → About them → Online alerts. Someone back within 90 seconds is not announced again; while you are in Do not disturb, cinder tells you who came online when you leave it. For people who are not your friends, Discord only sends their status in servers (when Phoenix shows the server's members).",
         category: Category::Privacy,
         aliases: &["online", "friend-online"],
         get: |c| c.mods.online_alerts,

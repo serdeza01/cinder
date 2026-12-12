@@ -1266,7 +1266,7 @@ fn reminder_link(r: &Reminder, width: usize) -> String {
 fn online_view(id: u64, name: &str, watching: bool) -> View {
     let (content, label, emoji) = if watching {
         (
-            format!("🟢 cinder will tell you when **{name}** comes online (a notification on your computer).\n-# Someone back within 5 minutes is not announced again. Everyone you chose: settings page → Online alerts."),
+            format!("🟢 cinder will tell you when **{name}** comes online (a notification on your computer).\n-# Not when they are back within 90 seconds (a reconnection). Everyone you chose: settings page → Online alerts."),
             "Stop",
             "🔕",
         )

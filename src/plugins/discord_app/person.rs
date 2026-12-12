@@ -139,13 +139,14 @@ fn view(app: &App, id: u64, person: &Person, guild: Option<u64>, note: Option<&s
 
     // What cinder knows.
     let mut facts = Vec::new();
-    let (presence, voice, friend, blocked) = {
+    let (presence, voice, friend, blocked, dnd) = {
         let s = app.session.lock().unwrap();
         (
             s.presences.get(&id).cloned(),
             s.received.voice_channel(id),
             s.received.is_friend(id),
             s.received.has_blocked(id),
+            crate::plugins::status::is_dnd(&s),
         )
     };
     if let Some(p) = presence {
@@ -181,7 +182,17 @@ fn view(app: &App, id: u64, person: &Person, guild: Option<u64>, note: Option<&s
     }
     let watching = online::watched(&cfg).contains(&id);
     if watching {
-        facts.push("🔔 cinder tells you when they come online".into());
+        let mut line = "🔔 cinder tells you when they come online".to_string();
+        if !online::status_known(app, id) {
+            line.push_str(
+                "\n-# ⚠️ Discord sends no status for them yet: it always does for your friends, for others only in \
+                 a server where Phoenix shows the members.",
+            );
+        }
+        if dnd && cfg.online_alerts.quiet_in_dnd {
+            line.push_str("\n-# You are in Do not disturb: cinder tells you who came online when you leave it.");
+        }
+        facts.push(line);
     }
     let reviews = person.reviews.as_ref().map(|(count, quotes)| match count {
         0 => "⭐ No ReviewDB review yet.".to_string(),
@@ -259,7 +270,21 @@ pub(super) async fn button_clicked(app: &Arc<App>, payload: &Value) -> Reply {
         "p-online" => {
             let watching = online::toggle(app, id, &name);
             info!("online alerts {} for someone (person panel)", if watching { "on" } else { "off" });
-            let note = if watching {
+            let online_now = app
+                .session
+                .lock()
+                .unwrap()
+                .presences
+                .get(&id)
+                .and_then(|p| p["status"].as_str())
+                .is_some_and(|st| st != "offline");
+            let note = if watching && online_now {
+                format!(
+                    "🔔 **{}** is online right now: cinder tells you the next time they come online (after more than \
+                     90 seconds offline).",
+                    plain(&name, 40)
+                )
+            } else if watching {
                 format!(
                     "🔔 cinder will tell you when **{}** comes online (a notification on your computer).",
                     plain(&name, 40)

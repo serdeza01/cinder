@@ -11,6 +11,7 @@ All notable changes to cinder are listed here. The format follows [Keep a Change
 - **A real logo**: a flame on an ember disc, for cinder's app in Discord, the icon near the clock, the settings page and, on Windows, `cinder.exe` itself (Start menu, taskbar).
 
 ### Fixed
+- **Online alerts** stayed silent in several cases. Someone who came online while you were in Do not disturb was dropped: cinder now tells you who came online when you leave it. Someone back within 5 minutes was taken for a reconnection: it is now 90 seconds. People who are not your friends are also followed through the member lists of the servers Phoenix shows, and are only announced once cinder has seen them offline (instead of being announced, or missed, at random). When nothing is shown, the log says why, and someone's panel says when Discord sends no status for them.
 - What's new, in the message after an update, showed each change cut after 110 characters, sometimes in the middle of a word or of a command: it now shows the whole first sentence of each change.
 
 ## [0.7.0] - 2026-12-12
