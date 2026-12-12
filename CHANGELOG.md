@@ -11,6 +11,7 @@ All notable changes to cinder are listed here. The format follows [Keep a Change
 
 ### Fixed
 - Right-click someone → Apps → cinder → **Write a ReviewDB review** answered “Unknown action” instead of opening the review window.
+- The **owner crown** 👑 (and the timeout ⏳) followed the server owner into your DMs and other servers: they now go on the name shown in that server only.
 
 ## [0.6.0] - 2026-12-11
 
