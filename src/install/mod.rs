@@ -15,7 +15,8 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::config::{Paths, ReleaseChannel};
+use crate::ca::Ca;
+use crate::config::{Config, Paths, ReleaseChannel};
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -64,6 +65,76 @@ pub fn is_installed(paths: &Paths) -> bool {
 /// Release channels cinder is installed for.
 pub fn installed_channels() -> Vec<ReleaseChannel> {
     ReleaseChannel::ALL.into_iter().filter(|c| Paths::resolve(*c).is_ok_and(|p| is_installed(&p))).collect()
+}
+
+/// The secret another cinder process sends to a channel's instance to ask it
+/// something (quit, open Discord).
+pub fn read_control_token(paths: &Paths) -> Option<String> {
+    std::fs::read_to_string(paths.root.join("control.token")).ok().map(|t| t.trim().to_string())
+}
+
+/// Installs cinder for these channels (one shared certificate). Returns the
+/// installed executable.
+pub fn install_channels(channels: &[ReleaseChannel]) -> Result<std::path::PathBuf> {
+    let mut exe = installed_exe()?;
+    for channel in channels {
+        let paths = Paths::resolve(*channel)?;
+        let cfg = Config::load_or_create(&paths.config, *channel)?;
+        let ca = Ca::load_or_create(&paths)?;
+        exe = install(&paths, &cfg, &ca)?;
+    }
+    remember_offered(channels);
+    Ok(exe)
+}
+
+/// Uses cinder with one more channel's Discord, from a running cinder: its
+/// own instance starts in the background (its watchdog attaches its Discord).
+pub fn add_channel(channel: ReleaseChannel) -> Result<()> {
+    let exe = install_channels(&[channel])?;
+    std::process::Command::new(&exe)
+        .args(background_args(channel))
+        .spawn()
+        .with_context(|| format!("starting {}", exe.display()))?;
+    Ok(())
+}
+
+/// Stops using cinder with one channel's Discord: its instance gives Discord
+/// back without cinder and quits, and what the install changed is restored.
+pub fn remove_channel(channel: ReleaseChannel) -> Result<()> {
+    let paths = Paths::resolve(channel)?;
+    let cfg = Config::load_or_create(&paths.config, channel)?;
+    if let Some(token) = read_control_token(&paths) {
+        crate::proxy::send_control(cfg.proxy.port, &token, "quit");
+    }
+    uninstall_channel(&paths, &cfg)
+}
+
+/// Where the channels cinder already offered to install for are written
+/// (each one is offered once; the settings page can add it later).
+fn offered_file() -> Option<std::path::PathBuf> {
+    Paths::resolve(ReleaseChannel::Stable).ok().map(|p| p.root.join("offered-channels.txt"))
+}
+
+pub fn offered_channels() -> Vec<ReleaseChannel> {
+    parse_offered(&offered_file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default())
+}
+
+pub fn remember_offered(channels: &[ReleaseChannel]) {
+    let Some(file) = offered_file() else { return };
+    let _ = std::fs::write(file, offered_text(&offered_channels(), channels));
+}
+
+/// One channel name (`stable`, `ptb`, `canary`) per line.
+fn parse_offered(text: &str) -> Vec<ReleaseChannel> {
+    ReleaseChannel::ALL.into_iter().filter(|c| text.lines().any(|l| l.trim() == c.arg())).collect()
+}
+
+fn offered_text(known: &[ReleaseChannel], more: &[ReleaseChannel]) -> String {
+    ReleaseChannel::ALL
+        .into_iter()
+        .filter(|c| known.contains(c) || more.contains(c))
+        .map(|c| format!("{}\n", c.arg()))
+        .collect()
 }
 
 /// Arguments that start cinder and open a channel's Discord.
@@ -126,6 +197,15 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offered_channels_round_trip() {
+        assert!(parse_offered("").is_empty());
+        let text = offered_text(&[ReleaseChannel::Canary], &[ReleaseChannel::Stable, ReleaseChannel::Canary]);
+        assert_eq!(text, "stable\ncanary\n");
+        assert_eq!(parse_offered(&text), vec![ReleaseChannel::Stable, ReleaseChannel::Canary]);
+        assert_eq!(parse_offered(" ptb \nnonsense\n"), vec![ReleaseChannel::Ptb]);
+    }
 
     #[test]
     fn channel_specific_arguments() {

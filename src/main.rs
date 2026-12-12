@@ -171,16 +171,74 @@ fn labels(channels: &[ReleaseChannel]) -> String {
     channels.iter().map(|c| c.label()).collect::<Vec<_>>().join(", ")
 }
 
-/// Installs cinder for these channels (one shared certificate).
-fn install_channels(channels: &[ReleaseChannel]) -> Result<PathBuf> {
-    let mut exe = install::installed_exe()?;
-    for channel in channels {
-        let paths = Paths::resolve(*channel)?;
-        let cfg = Config::load_or_create(&paths.config, *channel)?;
-        let ca = Ca::load_or_create(&paths)?;
-        exe = install::install(&paths, &cfg, &ca)?;
+const INSTALL_INTRO: &str = "cinder adds mods to Discord Phoenix: deleted and edited messages stay visible, \
+     hidden typing indicator, device icons, mutual groups…\n\n\
+     It will:\n\
+     • install a local certificate that only works for Discord domains (your system will ask you to confirm),\n\
+     • start when you log in, as an icon near the clock (menu bar on macOS),\n\
+     • open Discord through cinder.\n\n\
+     You can uninstall it at any time from its tray icon, and add or remove a Discord version on its settings page.";
+
+/// Why some installed Discord versions are not offered.
+fn old_app_note(old: &[ReleaseChannel]) -> String {
+    let verb = if old.len() == 1 { "uses" } else { "use" };
+    format!(
+        "{} {verb} the old Discord app, not Phoenix: cinder cannot work with it. To use cinder with it, \
+         switch it to Phoenix (App Settings → Phoenix), then run cinder again.",
+        labels(old)
+    )
+}
+
+/// The question asked for each Discord version, in order: the first one
+/// explains the install, the next ones are short.
+fn install_questions(available: &[ReleaseChannel], old: &[ReleaseChannel]) -> Vec<String> {
+    let mut intro = INSTALL_INTRO.to_string();
+    if available.len() > 1 {
+        intro.push_str(&format!("\n\nDiscord Phoenix was found for {}: cinder asks for each one.", labels(available)));
     }
-    Ok(exe)
+    if !old.is_empty() {
+        intro.push_str(&format!("\n\n{}", old_app_note(old)));
+    }
+    available
+        .iter()
+        .enumerate()
+        .map(|(i, c)| match i {
+            0 => format!("{intro}\n\nInstall cinder for {}?", c.label()),
+            _ => format!("Install cinder for {} too?", c.label()),
+        })
+        .collect()
+}
+
+/// Asks which Discord versions to install cinder for, one at a time.
+fn choose_channels(available: &[ReleaseChannel], old: &[ReleaseChannel]) -> Vec<ReleaseChannel> {
+    let questions = install_questions(available, old);
+    available.iter().zip(questions).filter(|(_, q)| ui::ask(q)).map(|(c, _)| *c).collect()
+}
+
+/// Discord versions that switched to Phoenix since the install, never offered
+/// yet: asked once each, installed if wanted. Returns the new ones.
+fn offer_new_channels(installed: &[ReleaseChannel], available: &[ReleaseChannel]) -> Result<Vec<ReleaseChannel>> {
+    let offered = install::offered_channels();
+    let new: Vec<ReleaseChannel> =
+        available.iter().copied().filter(|c| !installed.contains(c) && !offered.contains(c)).collect();
+    if new.is_empty() {
+        return Ok(Vec::new());
+    }
+    let chosen: Vec<ReleaseChannel> = new
+        .iter()
+        .copied()
+        .filter(|c| {
+            ui::ask(&format!(
+                "{} uses Discord Phoenix. Use cinder with it too?\n\nYou can change this later on cinder's settings page.",
+                c.label()
+            ))
+        })
+        .collect();
+    install::remember_offered(&new);
+    if !chosen.is_empty() {
+        install::install_channels(&chosen)?;
+    }
+    Ok(chosen)
 }
 
 /// Starts the installed cinder: Discord opens for `primary`, the other
@@ -204,33 +262,28 @@ fn interactive(paths: Paths, cfg: Config, verbose: bool, wait_port: bool) -> Res
     let available = launcher::phoenix_channels();
 
     if installed_channels.is_empty() {
+        let old = launcher::old_app_channels();
+        if available.is_empty() && !old.is_empty() {
+            anyhow::bail!("{}", old_app_note(&old));
+        }
         if available.is_empty() {
             anyhow::bail!(
                 "Discord Phoenix was not found on this PC.\n\nInstall Discord, switch it to Phoenix \
                  (App Settings → Phoenix), then run cinder again."
             );
         }
-        let ok = ui::ask(&format!(
-            "Install cinder for {}?\n\n\
-             cinder adds mods to Discord Phoenix: deleted and edited messages stay visible, \
-             hidden typing indicator, device icons, mutual groups…\n\n\
-             It will:\n\
-             • install a local certificate that only works for Discord domains (your system will ask you to confirm),\n\
-             • start when you log in, as an icon near the clock (menu bar on macOS),\n\
-             • open Discord through cinder.\n\n\
-             You can uninstall it at any time from its tray icon.",
-            labels(&available)
-        ));
-        if !ok {
+        let chosen = choose_channels(&available, &old);
+        install::remember_offered(&available);
+        if chosen.is_empty() {
             return Ok(());
         }
-        let exe = install_channels(&available)?;
+        let exe = install::install_channels(&chosen)?;
         ui::info(
             "cinder is installed!\n\n\
              Discord will now open through cinder. Click the cinder icon near the clock (menu bar on macOS) \
              to turn mods on or off, or to learn how everything works.",
         );
-        start_installed(&exe, &available, available[0])?;
+        start_installed(&exe, &chosen, chosen[0])?;
         return Ok(());
     }
 
@@ -239,7 +292,7 @@ fn interactive(paths: Paths, cfg: Config, verbose: bool, wait_port: bool) -> Res
         for channel in &installed_channels {
             let channel_paths = Paths::resolve(*channel)?;
             let channel_cfg = Config::load_or_create(&channel_paths.config, *channel)?;
-            if let Some(token) = read_control_token(&channel_paths) {
+            if let Some(token) = install::read_control_token(&channel_paths) {
                 proxy::send_control(channel_cfg.proxy.port, &token, "exit");
             }
         }
@@ -247,23 +300,18 @@ fn interactive(paths: Paths, cfg: Config, verbose: bool, wait_port: bool) -> Res
         std::fs::copy(&current, &installed).with_context(|| format!("updating {}", installed.display()))?;
         install::record_version(&installed_channels, env!("CARGO_PKG_VERSION"));
         info!("installed copy updated");
-        start_installed(&installed, &installed_channels, installed_channels[0])?;
+        let mut channels = installed_channels.clone();
+        channels.extend(offer_new_channels(&installed_channels, &available)?);
+        start_installed(&installed, &channels, installed_channels[0])?;
         return Ok(());
     }
 
     // Discord PTB or Canary switched to Phoenix after the install.
-    let missing: Vec<ReleaseChannel> = available.into_iter().filter(|c| !installed_channels.contains(c)).collect();
-    if !missing.is_empty() && ui::ask(&format!("Also use cinder with {}?", labels(&missing))) {
-        let exe = install_channels(&missing)?;
-        for channel in &missing {
-            std::process::Command::new(&exe).args(install::background_args(*channel)).spawn()?;
-        }
+    for channel in offer_new_channels(&installed_channels, &available)? {
+        std::process::Command::new(&installed).args(install::background_args(channel)).spawn()?;
     }
 
     run_app(paths, cfg, verbose, Start::OpenDiscord, wait_port)
-}
-fn read_control_token(paths: &Paths) -> Option<String> {
-    std::fs::read_to_string(paths.root.join("control.token")).ok().map(|t| t.trim().to_string())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -298,7 +346,7 @@ fn run_app(paths: Paths, cfg: Config, verbose: bool, start: Start, wait_port: bo
         Ok(l) => l,
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
             if start == Start::OpenDiscord {
-                if let Some(token) = read_control_token(&paths) {
+                if let Some(token) = install::read_control_token(&paths) {
                     if proxy::send_control(port, &token, "launch") {
                         info!("cinder is already running: asked it to open Discord");
                         return Ok(());
@@ -328,7 +376,7 @@ fn run_app(paths: Paths, cfg: Config, verbose: bool, start: Start, wait_port: bo
     }
 
     // After an update, the settings page that is open keeps working.
-    let token = if wait_port { read_control_token(&paths) } else { None };
+    let token = if wait_port { install::read_control_token(&paths) } else { None };
     let app = App::new(cfg, paths.clone(), verbose, ca, store, attachments, token)?;
     std::fs::write(paths.root.join("control.token"), &app.control_token)?;
     info!("cinder {} listening on 127.0.0.1:{port}", env!("CARGO_PKG_VERSION"));
@@ -407,4 +455,26 @@ fn print_features(app: &App) {
     info!("typing indicator: DMs {}, group DMs {}", on_off(c.typing_indicator.dms), on_off(c.typing_indicator.groups));
     info!("device indicators: {}", on_off(c.platform_indicators.enabled));
     info!("mutual groups: {}", on_off(c.mutual_groups.enabled));
+}
+
+#[cfg(test)]
+mod install_dialog_tests {
+    use super::*;
+
+    #[test]
+    fn asks_for_each_discord_version() {
+        let all = [ReleaseChannel::Stable, ReleaseChannel::Ptb];
+        let q = install_questions(&all, &[ReleaseChannel::Canary]);
+        assert_eq!(q.len(), 2);
+        assert!(q[0].starts_with("cinder adds mods"));
+        assert!(q[0].contains("found for Discord, Discord PTB"));
+        assert!(q[0].contains("Discord Canary uses the old Discord app"));
+        assert!(q[0].ends_with("Install cinder for Discord?"));
+        assert_eq!(q[1], "Install cinder for Discord PTB too?");
+        let one = install_questions(&[ReleaseChannel::Ptb], &[]);
+        assert!(!one[0].contains("asks for each one"));
+        assert!(one[0].ends_with("Install cinder for Discord PTB?"));
+        assert!(old_app_note(&[ReleaseChannel::Stable, ReleaseChannel::Ptb])
+            .starts_with("Discord, Discord PTB use the old"));
+    }
 }

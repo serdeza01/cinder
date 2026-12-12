@@ -85,7 +85,9 @@ The old `!cinder …` text commands still work.
 
 That's it. Discord now opens through cinder, from any shortcut, and cinder starts with Windows (in the tray, near the clock).
 
-cinder works with every Discord that runs Phoenix: **Discord**, **Discord PTB** and **Discord Canary**. Each one gets its own cinder (its own tray icon, settings and history), and the installer sets them all up at once. If you switch another Discord to Phoenix later, run `cinder.exe` again to add it.
+cinder works with every Discord that runs Phoenix: **Discord**, **Discord PTB** and **Discord Canary**. Each one gets its own cinder (its own tray icon, settings and history). The installer asks for each one it finds, and you can add or remove one later on the settings page (**Discord** → **Discord versions**).
+
+A Discord set to the old app (not Phoenix) is not offered: cinder cannot change it. If one of yours switches back to the old app after the install, cinder opens it normally, without mods. To use cinder with it, switch it to Phoenix in that Discord's settings, then run `cinder.exe` again or use the settings page.
 
 > **Windows SmartScreen** may warn you because cinder is not signed yet: click *More info* → *Run anyway*.
 > **Smart App Control** blocks unsigned apps entirely: until releases are code-signed, it has to be off to use cinder. Signing is on its way through the free [SignPath Foundation](https://signpath.org) program for open-source projects: see [docs/CODE_SIGNING.md](docs/CODE_SIGNING.md).

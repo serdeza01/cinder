@@ -58,6 +58,26 @@ fn latest_versioned_dir(root: &Path, check: impl Fn(&Path) -> bool) -> Option<Pa
     best.map(|(_, p)| p)
 }
 
+/// What a release channel's Discord is on this computer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiscordApp {
+    /// Discord Phoenix: cinder works with it.
+    Phoenix,
+    /// Installed, but it starts the old app (Electron), which cinder cannot change.
+    OldApp,
+    /// Not installed.
+    Missing,
+}
+
+/// The app Discord's launcher is set to start (`distribution` in
+/// `launcher_settings.toml`), if the file says.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn launcher_distribution(root: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(root.join("launcher_settings.toml")).ok()?;
+    let table: toml::Table = toml::from_str(&text).ok()?;
+    table.get("distribution")?.as_str().map(str::to_string)
+}
+
 #[cfg(windows)]
 mod platform {
     use super::*;
@@ -96,6 +116,39 @@ mod platform {
             _ => app_dir.join(exe),
         };
         Ok(PhoenixInstall { root, exe })
+    }
+
+    /// Which app a channel's Discord starts. Discord's launcher reads
+    /// `launcher_settings.toml` (`distribution = "phoenix"`): set to the old
+    /// app, a `phoenix-<version>` folder left from before must not count.
+    pub fn app_of(cfg: &LauncherConfig) -> DiscordApp {
+        let Ok(root) = discord_root(cfg) else { return DiscordApp::Missing };
+        let old_app_set = launcher_distribution(&root).is_some_and(|d| !d.to_ascii_lowercase().contains("phoenix"));
+        if !old_app_set && locate(cfg).is_ok() {
+            DiscordApp::Phoenix
+        } else if discord_launcher(cfg).is_some() {
+            DiscordApp::OldApp
+        } else {
+            DiscordApp::Missing
+        }
+    }
+
+    /// Discord's own launcher, which starts whatever app Discord is set to
+    /// (`<root>\Discord.exe`, or `Update.exe --processStart Discord.exe`).
+    pub fn discord_launcher(cfg: &LauncherConfig) -> Option<Command> {
+        let root = discord_root(cfg).ok()?;
+        let exe = exe_name(cfg.channel);
+        let mut cmd = if root.join(exe).is_file() {
+            Command::new(root.join(exe))
+        } else if root.join("Update.exe").is_file() {
+            let mut cmd = Command::new(root.join("Update.exe"));
+            cmd.args(["--processStart", exe]);
+            cmd
+        } else {
+            return None;
+        };
+        cmd.current_dir(&root);
+        Some(cmd)
     }
 
     /// Phoenix executables live in `<root>\phoenix-<version>\`.
@@ -275,6 +328,19 @@ mod platform {
         )
     }
 
+    /// Phoenix, or nothing: the old app is not told apart on macOS.
+    pub fn app_of(cfg: &LauncherConfig) -> DiscordApp {
+        if locate(cfg).is_ok() {
+            DiscordApp::Phoenix
+        } else {
+            DiscordApp::Missing
+        }
+    }
+
+    pub fn discord_launcher(_cfg: &LauncherConfig) -> Option<Command> {
+        None
+    }
+
     /// Phoenix executables live inside its app bundle.
     pub fn owns(install: &PhoenixInstall, exe: &Path) -> bool {
         exe.starts_with(&install.root)
@@ -297,7 +363,7 @@ mod platform {
 
 #[cfg(windows)]
 pub use platform::discord_root;
-pub use platform::locate;
+pub use platform::{app_of, locate};
 
 /// Discord Phoenix's version (from its newest `phoenix-<version>` folder),
 /// for the health page and bug reports.
@@ -317,12 +383,19 @@ pub fn discord_version(cfg: &LauncherConfig) -> Option<String> {
     dir.file_name()?.to_str()?.strip_prefix("phoenix-").map(str::to_string)
 }
 
+/// What a release channel's Discord is on this computer.
+pub fn channel_app(channel: ReleaseChannel) -> DiscordApp {
+    app_of(&LauncherConfig { channel, ..Default::default() })
+}
+
 /// Release channels with Discord Phoenix installed on this computer.
 pub fn phoenix_channels() -> Vec<ReleaseChannel> {
-    ReleaseChannel::ALL
-        .into_iter()
-        .filter(|channel| locate(&LauncherConfig { channel: *channel, ..Default::default() }).is_ok())
-        .collect()
+    ReleaseChannel::ALL.into_iter().filter(|c| channel_app(*c) == DiscordApp::Phoenix).collect()
+}
+
+/// Release channels whose Discord starts the old app.
+pub fn old_app_channels() -> Vec<ReleaseChannel> {
+    ReleaseChannel::ALL.into_iter().filter(|c| channel_app(*c) == DiscordApp::OldApp).collect()
 }
 
 /// Is this Discord Phoenix running (with or without cinder)? `true` when the
@@ -496,6 +569,9 @@ pub fn launch(cfg: &LauncherConfig, port: u16, extra_args: &[&str]) -> Result<()
 /// Makes sure Phoenix runs through cinder: restarts it if it runs without.
 pub fn ensure_running(app: &App, extra_args: &[&str]) -> Result<()> {
     let cfg = app.cfg();
+    if app_of(&cfg.launcher) == DiscordApp::OldApp {
+        return open_old_app(app, &cfg.launcher);
+    }
     let install = locate(&cfg.launcher)?;
     let mut procs = Processes::new()?;
     let flag = proxy_flag(cfg.proxy.port);
@@ -505,6 +581,19 @@ pub fn ensure_running(app: &App, extra_args: &[&str]) -> Result<()> {
         wait_until_closed(&mut procs, &install);
     }
     launch(&cfg.launcher, cfg.proxy.port, extra_args)
+}
+
+/// This channel's Discord now starts the old app, which cinder cannot change:
+/// Discord is opened as it would be without cinder, so that it keeps working.
+fn open_old_app(app: &App, cfg: &LauncherConfig) -> Result<()> {
+    let cmd = platform::discord_launcher(cfg).context("Discord's launcher was not found")?;
+    spawn_detached(cmd)?;
+    warn!("{} starts the old Discord app, not Phoenix: opened without cinder", cfg.channel.label());
+    app.notify(
+        &format!("{} opened without cinder", cfg.channel.label()),
+        "It uses the old Discord app, not Phoenix: cinder only works with Phoenix.",
+    );
+    Ok(())
 }
 
 /// Closes Phoenix and restarts it without cinder (when cinder quits), so that
@@ -550,6 +639,11 @@ pub fn spawn_watchdog(app: Arc<App>) {
                 }
                 let Ok(install) = locate(&cfg.launcher) else { continue };
                 if watch.detached(&install, &proxy_flag(cfg.proxy.port)) {
+                    if app_of(&cfg.launcher) != DiscordApp::Phoenix {
+                        // A Phoenix left from before, while Discord is set to the old app.
+                        watch.reset();
+                        continue;
+                    }
                     info!("Discord Phoenix was started without cinder: restarting it through cinder");
                     last_restart = Some(Instant::now());
                     if let Err(e) = ensure_running(&app, &[]) {
@@ -582,6 +676,32 @@ mod tests {
         assert!(!install.is_main(&root.join(r"phoenix-2.0.1\Discord Helper (Crash Handler).exe")));
         assert!(!install.owns(&root.join(r"app-1.0.9272\Discord.exe")));
         assert!(!install.owns(Path::new(r"C:\Program Files\Other\phoenix-1\Discord.exe")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn tells_phoenix_from_the_old_app() {
+        let root = std::env::temp_dir().join(format!("cinder-test-discord-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let cfg = LauncherConfig {
+            channel: ReleaseChannel::Ptb,
+            discord_dir: root.display().to_string(),
+            ..Default::default()
+        };
+        assert_eq!(app_of(&cfg), DiscordApp::Missing);
+        std::fs::create_dir_all(root.join("app-1.0.1")).unwrap();
+        std::fs::write(root.join("Update.exe"), "").unwrap();
+        assert_eq!(app_of(&cfg), DiscordApp::OldApp, "old app only");
+        std::fs::create_dir_all(root.join("phoenix-2.0.5")).unwrap();
+        std::fs::write(root.join(r"phoenix-2.0.5\DiscordPTB.exe"), "").unwrap();
+        assert_eq!(app_of(&cfg), DiscordApp::Phoenix, "no launcher setting: the folder counts");
+        std::fs::write(root.join("launcher_settings.toml"), "distribution = \"electron\"\n").unwrap();
+        assert_eq!(app_of(&cfg), DiscordApp::OldApp, "set to the old app: the Phoenix folder left does not count");
+        std::fs::write(root.join("launcher_settings.toml"), "distribution = \"phoenix\"\n").unwrap();
+        assert_eq!(app_of(&cfg), DiscordApp::Phoenix);
+        std::fs::write(root.join("launcher_settings.toml"), "not toml [").unwrap();
+        assert_eq!(app_of(&cfg), DiscordApp::Phoenix, "unreadable setting: the folder counts");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
