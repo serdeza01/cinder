@@ -32,12 +32,14 @@ use crate::state::App;
 use crate::update;
 use crate::util::snowflake;
 
+mod person;
+
 /// The app's id: a made-up snowflake that no real app uses.
 pub const APP_ID: u64 = 1_337_000_000_000_000_001;
 /// Looks like a Discord image hash; cinder serves the picture itself. Change
 /// it with the logo: Phoenix keeps pictures by their address.
 pub const ICON_HASH: &str = "c1de7e3b0e5f4a7c9d2b1a0f8e6c4d22";
-const COMMANDS_VERSION: u64 = 1_337_000_000_000_000_100;
+const COMMANDS_VERSION: u64 = 1_337_000_000_000_000_101;
 
 const CHAT_INPUT: u64 = 1;
 const USER_COMMAND: u64 = 2;
@@ -71,6 +73,12 @@ pub const SET_NICKNAME: &str = "Set my nickname for them";
 pub const PERMISSIONS: &str = "Server permissions";
 pub const WRITE_REVIEW: &str = "Write a ReviewDB review";
 pub const ONLINE_ALERTS: &str = "Online alerts";
+/// Everything about someone, and what you can do (see [`person`]).
+pub const ABOUT: &str = "About them";
+/// Commands no longer listed (their actions are in someone's panel). They
+/// keep their place in the list, so that the ids of the others stay the same,
+/// and are still answered for a Discord that remembers them.
+const RETIRED: [&str; 4] = [SET_NICKNAME, PERMISSIONS, WRITE_REVIEW, ONLINE_ALERTS];
 
 /// The app as listed with the commands.
 fn application() -> Value {
@@ -157,9 +165,11 @@ fn commands() -> &'static [Value] {
             // Added last: the ids of the others stay the same.
             (MESSAGE_COMMAND, REMIND_ME, "", json!([])),
             (USER_COMMAND, ONLINE_ALERTS, "", json!([])),
+            (USER_COMMAND, ABOUT, "", json!([])),
         ];
         defs.into_iter()
             .enumerate()
+            .filter(|(_, (_, name, _, _))| !RETIRED.contains(name))
             .map(|(i, (kind, name, description, options))| {
                 let mut cmd = json!({
                     "id": (APP_ID + 1 + i as u64).to_string(),
@@ -1107,34 +1117,18 @@ async fn respond(app: &Arc<App>, payload: &Value) -> Reply {
                                 .unwrap_or_else(|e| format!("Could not show the previews: {e:#}")),
                         ))
                     }
+                    ABOUT => {
+                        let user = &data["resolved"]["users"][target.to_string()];
+                        let member = &data["resolved"]["members"][target.to_string()];
+                        Reply::Message(person::open(app, target, user, member, snowflake(&payload["guild_id"])).await)
+                    }
                     WRITE_REVIEW => {
                         let user = &data["resolved"]["users"][target.to_string()];
                         let name = user["global_name"].as_str().or_else(|| user["username"].as_str()).unwrap_or("them");
-                        if crate::plugins::external::reviewdb_token(app).is_none() {
-                            Reply::Message(View {
-                                content: "⭐ To write reviews, cinder connects to ReviewDB with your Discord account, like \
-                                          Vencord does: Discord lets ReviewDB's app know who you are (nothing else), and \
-                                          ReviewDB gives cinder a key, kept on this computer."
-                                    .into(),
-                                components: vec![row(vec![button(PRIMARY, "Connect ReviewDB", "⭐", "cinder:reviewdb-connect")])],
-                                embeds: Vec::new(),
-                                rich: Vec::new(),
-                            })
-                        } else {
-                            Reply::Modal {
-                                custom_id: format!("cinder:review:{target}"),
-                                title: crate::util::one_line(&format!("Review of {name}"), 40),
-                                components: vec![row(vec![json!({
-                                    "type": 4,
-                                    "custom_id": "comment",
-                                    "label": "Your review (public on ReviewDB)",
-                                    "style": 2,
-                                    "min_length": 1,
-                                    "max_length": 1000,
-                                    "required": true,
-                                    "placeholder": "Everyone using ReviewDB will see it",
-                                })])],
-                            }
+                        match person::review_start(app, target, name) {
+                            // From the menu, not from a panel: a new message.
+                            Reply::Update(view) => Reply::Message(view),
+                            window => window,
                         }
                     }
                     ONLINE_ALERTS => {
@@ -1164,43 +1158,24 @@ async fn respond(app: &Arc<App>, payload: &Value) -> Reply {
                     SET_NICKNAME => {
                         let user = &data["resolved"]["users"][target.to_string()];
                         let name = user["global_name"].as_str().or_else(|| user["username"].as_str()).unwrap_or("them");
-                        let current = crate::plugins::presence::local_nickname(&app.cfg(), target).unwrap_or_default();
-                        Reply::Modal {
-                            custom_id: format!("cinder:nick:{target}"),
-                            title: crate::util::one_line(&format!("My nickname for {name}"), 40),
-                            components: vec![row(vec![json!({
-                                "type": 4,
-                                "custom_id": "nickname",
-                                "label": "Nickname (empty to remove it)",
-                                "style": 1,
-                                "min_length": 0,
-                                "max_length": 32,
-                                "required": false,
-                                "value": current,
-                                "placeholder": "Only you will see it",
-                            })])],
-                        }
+                        person::nickname_window(app, target, name)
                     }
                     other => Reply::Message(View::text(format!("Unknown action: {other}"))),
                 }
             }
             _ => Reply::Message(home(app, None)),
         },
+        MESSAGE_COMPONENT if data["custom_id"].as_str().is_some_and(person::is_button) => {
+            person::button_clicked(app, payload).await
+        }
         MESSAGE_COMPONENT => component(app, payload, channel_id),
         MODAL_SUBMIT if data["custom_id"].as_str().is_some_and(|c| c.starts_with("cinder:optset:")) => {
             option_submitted(app, payload)
         }
-        MODAL_SUBMIT => match data["custom_id"].as_str().and_then(|c| c.strip_prefix("cinder:review:")) {
-            Some(user) => {
-                let user = user.parse().unwrap_or_default();
-                let comment = modal_value(data, "comment");
-                Reply::Message(View::text(match crate::plugins::external::add_review(app, user, &comment).await {
-                    Ok(answer) => format!("⭐ {answer}"),
-                    Err(e) => format!("Could not post the review: {e:#}"),
-                }))
-            }
-            None => modal_submit(app, data),
-        },
+        MODAL_SUBMIT if data["custom_id"].as_str().is_some_and(person::is_window) => {
+            person::window_sent(app, payload).await
+        }
+        MODAL_SUBMIT => modal_submit(app, data),
         _ => Reply::Message(home(app, None)),
     }
 }
@@ -1266,23 +1241,6 @@ fn modal_submit(app: &Arc<App>, data: &Value) -> Reply {
                 None => View::text(NO_LONGER_KNOWN),
             },
         });
-    }
-    if let Some(user) = custom_id.strip_prefix("cinder:nick:").and_then(|u| u.parse::<u64>().ok()) {
-        let nickname = value("nickname").replace(':', " ");
-        settings::update(app, |c| {
-            c.local_names
-                .names
-                .retain(|line| line.split_once(':').and_then(|(id, _)| id.trim().parse::<u64>().ok()) != Some(user));
-            if !nickname.is_empty() {
-                c.local_names.names.push(format!("{user}: {nickname}"));
-                c.mods.local_nicknames = true;
-            }
-        });
-        return Reply::Message(View::text(if nickname.is_empty() {
-            "✅ Your nickname for them is removed.".to_string()
-        } else {
-            format!("✅ You now see them as **{nickname}**. Only you see it.")
-        }));
     }
     Reply::Message(View::text("Saved."))
 }
@@ -1710,14 +1668,14 @@ fn component(app: &Arc<App>, payload: &Value, channel_id: Option<u64>) -> Reply 
                 match crate::plugins::external::connect_reviewdb(&app2).await {
                     Ok(()) => app2.notify(
                         "cinder is connected to ReviewDB",
-                        "Right-click someone again → Apps → cinder → Write a ReviewDB review.",
+                        "Right-click someone again → Apps → cinder → About them → Write a review.",
                     ),
                     Err(e) => app2.notify("cinder could not connect to ReviewDB", &format!("{e:#}")),
                 }
             });
             Reply::Update(View::text(
                 "⭐ Connecting to ReviewDB… A notification tells you when it is done. Then right-click the person \
-                 again → Apps → cinder → Write a ReviewDB review.",
+                 again → Apps → cinder → About them → Write a review.",
             ))
         }
         ("remind", Some(message)) => {
@@ -2130,5 +2088,32 @@ mod tests {
         assert_eq!(option_preview(&json!(["a", "b", "c"]), false), "`a` and 2 more");
         let key = Mod::all().flat_map(|m| m.info().options.iter()).find(|o| is_secret(o.path)).unwrap();
         assert_eq!(option_from_window(key, "  "), Ok(None), "empty keeps the key");
+    }
+
+    /// The four entries replaced by someone's panel are no longer listed, the
+    /// others keep their ids, and a Discord that remembers the old entries
+    /// still gets answers.
+    #[test]
+    fn retired_commands_keep_ids_and_answers() {
+        let id_of = |name: &str| commands().iter().find(|c| c["name"] == name).map(|c| c["id"].clone());
+        for name in RETIRED {
+            assert!(id_of(name).is_none(), "{name} is not listed");
+        }
+        assert_eq!(id_of(REMIND_ME), Some(json!((APP_ID + 9).to_string())));
+        assert_eq!(id_of(ABOUT), Some(json!((APP_ID + 11).to_string())));
+        let app = App::for_tests();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        for name in RETIRED {
+            let payload = json!({
+                "type": APPLICATION_COMMAND, "application_id": APP_ID.to_string(), "channel_id": "7", "guild_id": "5",
+                "data": { "type": USER_COMMAND, "name": name, "target_id": "42",
+                          "resolved": { "users": { "42": { "id": "42", "username": "friend" } } } },
+            });
+            let answer = match rt.block_on(respond(&app, &payload)) {
+                Reply::Message(view) | Reply::Update(view) => view.content,
+                Reply::Modal { title, .. } => title,
+            };
+            assert!(!answer.is_empty() && !answer.starts_with("Unknown action"), "{name}: {answer}");
+        }
     }
 }

@@ -75,6 +75,16 @@ pub fn cinder_icon() -> Value {
     thumbnail(&format!("https://cdn.discordapp.com/app-icons/{APP_ID}/{ICON_HASH}.png?size=128"), "cinder")
 }
 
+/// Someone's profile picture, or Discord's default one when they have none.
+pub fn avatar(id: u64, user: &Value) -> Value {
+    let name = user["global_name"].as_str().or_else(|| user["username"].as_str()).unwrap_or_default();
+    let url = match user["avatar"].as_str().filter(|h| !h.is_empty()) {
+        Some(hash) => format!("https://cdn.discordapp.com/avatars/{id}/{hash}.png?size=128"),
+        None => format!("https://cdn.discordapp.com/embed/avatars/{}.png", (id >> 22) % 6),
+    };
+    thumbnail(&url, name)
+}
+
 /// The box around a panel, with cinder's colour on its edge.
 pub fn container(components: Vec<Value>) -> Value {
     tinted(components, ACCENT)
@@ -278,6 +288,15 @@ mod tests {
         assert!(parts[2]["content"].as_str().unwrap().contains("**Owner** · Ann\n**Created**\n<t:1:D>"));
         assert_eq!(parts[3]["content"], "-# Id 1 · cinder");
         assert!(from_embed(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn pictures_of_people_fall_back_to_discord_defaults() {
+        let pic = avatar(42, &json!({ "username": "ann", "avatar": "abc" }));
+        assert_eq!(pic["media"]["url"], "https://cdn.discordapp.com/avatars/42/abc.png?size=128");
+        let id = 5u64 << 22;
+        let pic = avatar(id, &json!({ "username": "bob", "avatar": null }));
+        assert_eq!(pic["media"]["url"], "https://cdn.discordapp.com/embed/avatars/5.png");
     }
 
     #[test]

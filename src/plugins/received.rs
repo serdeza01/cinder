@@ -94,6 +94,16 @@ impl State {
     pub fn voice_channel(&self, user: u64) -> Option<u64> {
         self.voice.get(&user).copied()
     }
+
+    /// Is someone your friend?
+    pub fn is_friend(&self, user: u64) -> bool {
+        self.friends.contains(&user)
+    }
+
+    /// Did you block someone?
+    pub fn has_blocked(&self, user: u64) -> bool {
+        self.blocked.contains(&user)
+    }
 }
 
 fn load_voice_states(r: &mut State, list: &Value) {
