@@ -520,7 +520,7 @@ pub static MODS: &[ModInfo] = &[
         id: "crown",
         name: "Owner crown",
         label: "👑 after the server owner's name",
-        description: "The owner of a server gets 👑 after their name, even in big servers.",
+        description: "The owner of a server gets 👑 after their name in that server (not in DMs or other servers), even in big servers.",
         category: Category::People,
         aliases: &["forceownercrown", "owner"],
         get: |c| c.mods.owner_crown,
