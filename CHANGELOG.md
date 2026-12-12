@@ -4,6 +4,9 @@ All notable changes to cinder are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+### Added
+- **Rich panels**: cinder's messages in Discord use Discord's newer message layout, drawn by Discord itself. `/cinder menu` is a box with the ember, a section for each category with its **Open** button, then the quick actions; a category shows each mod with its description and an **On**/**Off** button beside it (with pages when there are many); reminders and **Turn mods off here only** work the same way, and the welcome message, server facts and every other answer come in the same box. Turn off **Rich panels** on the settings page (**Discord**) to go back to plain text and rows of buttons; a panel too large for Discord falls back to them too.
+
 ## [0.7.0] - 2026-12-12
 
 Online alerts, reminders, mod health, your own messages in the logger, and choosing your Discord versions.

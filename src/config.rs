@@ -115,11 +115,14 @@ pub struct GeneralConfig {
     /// After installing or updating cinder, a short message from its app in
     /// the first chat you open: what's new and how to open the menu.
     pub welcome_messages: bool,
+    /// cinder's messages in Discord (the panel, reminders…) use Discord's
+    /// newer layout: boxes with sections and buttons beside the text.
+    pub rich_panels: bool,
 }
 
 impl Default for GeneralConfig {
     fn default() -> Self {
-        Self { auto_attach: true, welcome_messages: true }
+        Self { auto_attach: true, welcome_messages: true, rich_panels: true }
     }
 }
 

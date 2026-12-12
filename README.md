@@ -54,7 +54,7 @@ Mods for **Discord Phoenix**, Discord's new native client written in Rust. Think
 
 Phoenix's menus cannot be changed, but Phoenix shows the apps you added. cinder adds its own app, answered by cinder itself on your computer (nothing goes to Discord):
 
-- **`/cinder menu`** opens a panel: pick a category, click a mod to turn it on or off, plus quick actions (Read all, Forget this chat's history, All options).
+- **`/cinder menu`** opens a panel: open a category, turn each mod on or off with the button beside it, plus quick actions (Read all, Forget this chat's history, All options). The panels use Discord's newer message layout (boxes, sections, buttons beside the text); **Rich panels** on the settings page switches back to plain text and rows of buttons.
 - **`/cinder …`** has the rest: `clear`, `readall`, `snipe` (last deleted message here), `server`, `top` (first message), `tags`, `invite` (friend invite), `spotify` (share your track), `activity`, `reminders`, `settings`, `help`.
 - **Right-click a message → Apps → cinder**: Forget its history, Translate, View raw, Show link previews, **Remind me** (in 1 hour, this evening, tomorrow or when you type: `45m`, `18:30`, `tomorrow 9:00`; at that time a notification and a message only you see bring it back, with a link to it).
 - **Right-click a user → Apps → cinder**: Set my nickname for them, Server permissions, Write a ReviewDB review, Online alerts.

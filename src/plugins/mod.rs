@@ -15,6 +15,7 @@ pub mod outgoing;
 pub mod presence;
 pub mod received;
 pub mod reminders;
+pub mod rich_ui;
 pub mod risky;
 #[cfg(test)]
 mod robustness;
