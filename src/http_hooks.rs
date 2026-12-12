@@ -45,6 +45,11 @@ pub enum Route {
     },
     EditMessage {
         channel_id: u64,
+        message_id: u64,
+    },
+    DeleteMessage {
+        channel_id: u64,
+        message_id: u64,
     },
     /// Upload slots asked before sending files.
     UploadSlots {
@@ -112,9 +117,14 @@ impl Route {
                 ("POST", ["channels", c, "messages"]) => {
                     id(c).map_or(Route::Other, |channel_id| Route::SendMessage { channel_id })
                 }
-                ("PATCH", ["channels", c, "messages", _]) => {
-                    id(c).map_or(Route::Other, |channel_id| Route::EditMessage { channel_id })
-                }
+                ("PATCH", ["channels", c, "messages", m]) => match (id(c), id(m)) {
+                    (Some(channel_id), Some(message_id)) => Route::EditMessage { channel_id, message_id },
+                    _ => Route::Other,
+                },
+                ("DELETE", ["channels", c, "messages", m]) => match (id(c), id(m)) {
+                    (Some(channel_id), Some(message_id)) => Route::DeleteMessage { channel_id, message_id },
+                    _ => Route::Other,
+                },
                 ("POST", ["channels", c, "attachments"]) => {
                     id(c).map_or(Route::Other, |channel_id| Route::UploadSlots { channel_id })
                 }
@@ -153,7 +163,8 @@ impl Route {
             Route::Typing { channel_id }
             | Route::MessageList { channel_id }
             | Route::SendMessage { channel_id }
-            | Route::EditMessage { channel_id }
+            | Route::EditMessage { channel_id, .. }
+            | Route::DeleteMessage { channel_id, .. }
             | Route::UploadSlots { channel_id }
             | Route::Reaction { channel_id, .. } => Some(*channel_id),
             _ => None,
@@ -176,6 +187,7 @@ impl Route {
             }
             Route::CommandIndex | Route::PublicApplications => true,
             Route::Promotions => cfg.mods.block_promotions,
+            Route::EditMessage { .. } => cfg.message_logger.enabled && cfg.message_logger.log_edits,
             _ => false,
         }
     }
@@ -297,7 +309,11 @@ pub async fn handle(req: Request<Incoming>, host: String, app: Arc<App>) -> Resu
     }
     // Messages you send or edit: links cleaned…
     let body_bytes = match route {
-        Route::SendMessage { channel_id } | Route::EditMessage { channel_id } => {
+        Route::SendMessage { channel_id } => outgoing::rewrite(&app, &parts.headers, body_bytes, Some(channel_id)),
+        Route::EditMessage { channel_id, message_id } => {
+            // The previous versions cinder shows above the message stay out of the edit.
+            let body_bytes =
+                message_logger::clean_edit(&app, message_id, &body_bytes).map(Bytes::from).unwrap_or(body_bytes);
             outgoing::rewrite(&app, &parts.headers, body_bytes, Some(channel_id))
         }
         Route::UploadSlots { channel_id } => outgoing::rewrite_upload_slots(&app, body_bytes, channel_id),
@@ -311,6 +327,13 @@ pub async fn handle(req: Request<Incoming>, host: String, app: Arc<App>) -> Resu
         _ => (query.clone(), false),
     };
     let upstream_query = cdn_query(&app, &host, &path, upstream_query);
+    // A message you delete: was it already kept by cinder after a deletion?
+    let already_deleted = match route {
+        Route::DeleteMessage { message_id, .. } => {
+            app.store.get(message_id).ok().flatten().is_some_and(|stored| stored.deleted)
+        }
+        _ => false,
+    };
     let url = match &upstream_query {
         Some(q) => format!("https://{host}{path}?{q}"),
         None => format!("https://{host}{path}"),
@@ -354,6 +377,19 @@ pub async fn handle(req: Request<Incoming>, host: String, app: Arc<App>) -> Resu
         // A chat was opened: right after an install or an update, cinder says hello there.
         discord_app::welcome_once(&app, *channel_id);
     }
+    if let Route::DeleteMessage { channel_id, message_id } = route {
+        if already_deleted && (status.is_success() || status == StatusCode::NOT_FOUND) {
+            // Deleting a message cinder kept after its deletion forgets it,
+            // instead of Discord's "Unknown Message".
+            if let Err(e) = commands::forget_message(&app, message_id) {
+                warn!("message logger (forget): {e:#}");
+            }
+            return Ok(Response::builder().status(StatusCode::NO_CONTENT).body(empty())?);
+        }
+        if status.is_success() {
+            keep_own_deleted(&app, channel_id, message_id);
+        }
+    }
 
     match &route {
         _ if dump.is_some() && !is_encoded(upstream.headers()) => {
@@ -374,6 +410,12 @@ pub async fn handle(req: Request<Incoming>, host: String, app: Arc<App>) -> Resu
                 });
             let bytes = patched.map(Bytes::from).unwrap_or(bytes);
             let patched = received::patch_message_list(&app, &bytes);
+            bytes_response(status, &headers, patched.map(Bytes::from).unwrap_or(bytes))
+        }
+        Route::EditMessage { .. } if rewrite && status.is_success() && !is_encoded(upstream.headers()) => {
+            let headers = upstream.headers().clone();
+            let bytes = upstream.bytes().await?;
+            let patched = message_logger::patch_edit_response(&app, &bytes);
             bytes_response(status, &headers, patched.map(Bytes::from).unwrap_or(bytes))
         }
         Route::Promotions if rewrite && status.is_success() && !is_encoded(upstream.headers()) => {
@@ -441,6 +483,34 @@ pub async fn handle(req: Request<Incoming>, host: String, app: Arc<App>) -> Resu
         _ => passthrough(upstream),
     }
 }
+
+/// One of your messages, just deleted from Phoenix: shown again as deleted.
+/// Phoenix may take it off the screen by itself on Discord's answer, so it is
+/// removed (if still there) and added back once Phoenix has handled that answer.
+fn keep_own_deleted(app: &Arc<App>, channel_id: u64, message_id: u64) {
+    let msg = match message_logger::deleted_by_you(app, message_id) {
+        Ok(Some(msg)) => msg,
+        Ok(None) => return,
+        Err(e) => {
+            warn!("message logger (your deletion): {e:#}");
+            return;
+        }
+    };
+    info!("🗑️  your deleted message kept (channel {channel_id})");
+    let app = app.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(OWN_DELETE_DELAY).await;
+        let mut gone = serde_json::json!({ "id": message_id.to_string(), "channel_id": channel_id.to_string() });
+        if let Some(guild) = msg.get("guild_id").filter(|g| !g.is_null()) {
+            gone["guild_id"] = guild.clone();
+        }
+        app.inject("MESSAGE_DELETE", gone);
+        app.inject("MESSAGE_CREATE", msg);
+    });
+}
+
+/// How long Phoenix gets to handle Discord's answer to a deletion.
+const OWN_DELETE_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Attachment of a deleted message: from Discord if still available, otherwise
 /// from the cache, tinted red when it is an image.
@@ -778,6 +848,18 @@ mod tests {
         assert_eq!(
             Route::classify("discord.com", &post, "/api/v9/channels/123/messages", None),
             Route::SendMessage { channel_id: 123 }
+        );
+        assert_eq!(
+            Route::classify("discord.com", &Method::PATCH, "/api/v9/channels/123/messages/456", None),
+            Route::EditMessage { channel_id: 123, message_id: 456 }
+        );
+        assert_eq!(
+            Route::classify("discord.com", &Method::DELETE, "/api/v9/channels/123/messages/456", None),
+            Route::DeleteMessage { channel_id: 123, message_id: 456 }
+        );
+        assert_eq!(
+            Route::classify("discord.com", &Method::DELETE, "/api/v9/channels/123/messages/x", None),
+            Route::Other
         );
         assert_eq!(
             Route::classify(

@@ -157,7 +157,7 @@ Every option is on the settings page. They are saved in `%APPDATA%\cinder\config
 
 ```toml
 [message_logger]
-ignore_self = true          # your own messages are not kept
+log_own = true              # your own edited and deleted messages are kept too
 ignore_bots = false
 log_guilds = true           # false = DMs and group DMs only
 deleted_style = "ansi"      # "ansi" (red text), "embed" (card with a red bar), "subtext", "diff"
