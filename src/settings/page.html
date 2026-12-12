@@ -121,6 +121,11 @@
           <div class="desc">cinder waits in the background and opens Discord through itself.</div></div>
         <label class="switch"><input type="checkbox" id="autostart"><span class="slider"></span></label>
       </div>
+      <div class="row" style="flex-direction: column; align-items: stretch;">
+        <div class="what"><div class="title">Discord versions</div>
+          <div class="desc">cinder works with every Discord version that uses Phoenix: Discord, PTB and Canary. Each one gets its own cinder icon near the clock.</div></div>
+        <div id="versions"></div>
+      </div>
       <div class="row">
         <div class="what"><div class="title">Message after an update</div>
           <div class="desc">After installing or updating cinder, a short message from cinder in the first chat you open: what's new and how to open the panel. Only you see it.</div></div>
@@ -473,6 +478,30 @@ function renderReminders(list) {
   });
   $("rem-list").replaceChildren(...(rows.length ? rows : [el("div", { class: "hist-empty" }, "No reminder.")]));
 }
+// Discord versions cinder is used with (Discord, PTB, Canary).
+function renderVersions(list) {
+  const rows = list.map(v => {
+    const status = v.app === "phoenix" ? (v.installed ? "cinder is on" : "uses Phoenix, without cinder")
+      : v.app === "old" ? "uses the old Discord app: cinder only works with Phoenix (App Settings → Phoenix in that Discord)"
+      : "not installed";
+    let action = "";
+    if (v.here) action = el("span", { class: "hist-meta" }, "this page");
+    else if (v.installed) action = el("button", { onclick: () => setVersion(v, false) }, "Stop using cinder");
+    else if (v.app === "phoenix") action = el("button", { onclick: () => setVersion(v, true) }, "Use cinder");
+    return el("div", { class: "hist-item rem-item" }, el("div", { class: "what" }, el("div", { class: "hist-meta" }, el("b", {}, v.label), " · " + status)), action);
+  });
+  $("versions").replaceChildren(...rows);
+}
+async function loadVersions() {
+  try { renderVersions(await api("GET", "discord-versions")); }
+  catch (e) { $("versions").replaceChildren(el("div", { class: "hist-empty" }, "Could not read: " + e.message)); }
+}
+async function setVersion(v, on) {
+  if (!on && !confirm("Stop using cinder with " + v.label + "? It restarts without cinder.")) return;
+  toast(on ? "Installing cinder for " + v.label + "…" : "Removing cinder from " + v.label + "…");
+  try { renderVersions(await api("PUT", "discord-versions", { id: v.id, on })); toast(on ? "cinder is on for " + v.label + " ✓" : "cinder removed from " + v.label + " ✓"); }
+  catch (e) { toast("Failed: " + e.message, true); loadVersions(); }
+}
 async function loadReminders() {
   try { renderReminders((await api("GET", "reminders")).reminders); }
   catch (e) { $("rem-list").replaceChildren(el("div", { class: "hist-empty" }, "Could not read: " + e.message)); }
@@ -577,8 +606,8 @@ $("hist-export").addEventListener("click", async () => {
   } catch (e) { toast("Failed: " + e.message, true); }
 });
 // Changes made from the tray menu or with !cinder show up here too.
-document.addEventListener("visibilitychange", () => { if (!document.hidden) { load(); loadReminders(); } });
-load().then(() => { searchHistory(false); loadReminders(); loadHealth(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { load(); loadReminders(); loadVersions(); } });
+load().then(() => { searchHistory(false); loadReminders(); loadHealth(); loadVersions(); });
 </script>
 </body>
 </html>

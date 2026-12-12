@@ -23,8 +23,9 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tracing::{info, warn};
 
-use crate::config::Config;
+use crate::config::{Config, ReleaseChannel};
 use crate::http_hooks::{full, Body};
+use crate::launcher::DiscordApp;
 use crate::plugins::commands;
 use crate::settings::{self, history, Category, Mod};
 use crate::state::App;
@@ -111,6 +112,40 @@ async fn route(req: Request<Incoming>, app: &Arc<App>) -> Result<Response<Body>>
             }
             app.cfg_version.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             json_response(&state(app)?)
+        }
+        (Method::GET, "api/discord-versions") => json_response(&discord_versions(app)),
+        (Method::PUT, "api/discord-versions") => {
+            #[derive(Deserialize)]
+            struct Version {
+                id: String,
+                on: bool,
+            }
+            let body = read_body(req).await?;
+            let Ok(Version { id, on }) = serde_json::from_slice(&body) else {
+                return Ok(text(StatusCode::BAD_REQUEST, "invalid body"));
+            };
+            let Some(channel) = ReleaseChannel::ALL.into_iter().find(|c| c.arg() == id) else {
+                return Ok(text(StatusCode::NOT_FOUND, "unknown Discord version"));
+            };
+            if channel == app.cfg().launcher.channel {
+                return Ok(text(StatusCode::BAD_REQUEST, "this page belongs to it: use Uninstall in its tray menu"));
+            }
+            if on && launcher::channel_app(channel) != DiscordApp::Phoenix {
+                return Ok(text(StatusCode::BAD_REQUEST, &format!("{} does not use Discord Phoenix", channel.label())));
+            }
+            let done = tokio::task::spawn_blocking(move || {
+                if on {
+                    install::add_channel(channel)
+                } else {
+                    install::remove_channel(channel)
+                }
+            })
+            .await?;
+            if let Err(e) = done {
+                return Ok(text(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")));
+            }
+            info!("cinder {} for {} (settings page)", if on { "installed" } else { "removed" }, channel.label());
+            json_response(&discord_versions(app))
         }
         (Method::PUT, "api/mod") => {
             #[derive(Deserialize)]
@@ -284,6 +319,24 @@ fn state(app: &App) -> Result<Value> {
         "categories": categories,
         "settings": *cfg,
     }))
+}
+
+/// Every Discord version: whether it uses Phoenix, and whether cinder is
+/// installed for it.
+fn discord_versions(app: &App) -> Value {
+    let here = app.cfg().launcher.channel;
+    let installed = install::installed_channels();
+    ReleaseChannel::ALL
+        .iter()
+        .map(|c| {
+            let kind = match launcher::channel_app(*c) {
+                DiscordApp::Phoenix => "phoenix",
+                DiscordApp::OldApp => "old",
+                DiscordApp::Missing => "missing",
+            };
+            json!({ "id": c.arg(), "label": c.label(), "app": kind, "installed": installed.contains(c), "here": *c == here })
+        })
+        .collect()
 }
 
 /// What a bug report needs: versions, safe mode, which mods are on, and the

@@ -8,6 +8,7 @@ All notable changes to cinder are listed here. The format follows [Keep a Change
 - **Online alerts** (new mod, Privacy & alerts): a notification when someone you chose comes online, with the device (desktop, mobile, web). Choose people with right-click → Apps → cinder → **Online alerts**, or on the settings page. Someone back within 5 minutes is not announced again, nobody more than once every 10 minutes, and nothing while you are in Do not disturb (can be changed).
 - **Reminders**: right-click a message → Apps → cinder → **Remind me**: in 1 hour, 3 hours, this evening, tomorrow morning, or when you type (`45m`, `1h30m`, `18:30`, `tomorrow 9:00`, `2026-12-24 10:00`). At that time a notification and a message only you see, in the chat you are in, bring the message back with a link to it. `/cinder reminders`, the panel and the settings page list them; they survive a restart.
 - **Health** on the settings page: when each mod last did something, how often, and the errors caught. A mod that acts almost every day and stops is flagged ⚠️ (also in `/cinder menu`); when it stopped after an update of Discord, a notification says so. Bug reports include it.
+- **Choose your Discord versions**: the installer asks for each Discord that uses Phoenix (Discord, PTB, Canary) instead of installing for all of them, and the settings page (**Discord** → **Discord versions**) adds or removes cinder for one of them later. A Discord found after the install is offered once.
 
 ### Changed
 - The message logger now keeps **your own messages** too: the ones you delete stay in red, the ones you edit show their previous versions. Turn off **Keep my own messages too** in its options to go back (this option replaces `ignore_self`, which is no longer read).
@@ -15,6 +16,7 @@ All notable changes to cinder are listed here. The format follows [Keep a Change
 - Deleting again a message kept after its deletion forgets it (instead of Discord's “Unknown Message” error).
 
 ### Fixed
+- A Discord set to the old app (not Phoenix) but with a Phoenix folder left from before was taken for Phoenix: cinder installed itself for it and opened that old Phoenix copy instead, so Discord PTB could stop working until cinder was uninstalled. cinder now reads which app Discord's launcher starts; such a Discord is not offered, and if one switches back to the old app after the install, cinder opens it normally (without mods) and says why.
 - Right-click someone → Apps → cinder → **Write a ReviewDB review** answered “Unknown action” instead of opening the review window.
 - The **owner crown** 👑 (and the timeout ⏳) followed the server owner into your DMs and other servers: they now go on the name shown in that server only.
 - **Show hidden channels** showed nothing: Discord now sends most hidden channels with their name and permissions replaced (“obfuscated”), flagged so that Discord's apps leave them out. They are listed again, as “🔒 hidden”, in their category and place, also when they are created or changed later. Turning the mod off now removes them on the next connection, and channels are no longer locked by mistake when your roles in a server are not known yet.
