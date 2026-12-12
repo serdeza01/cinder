@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <title>cinder</title>
+  <defs>
+    <linearGradient id="cinder-logo-disc" x1="0.15" y1="0.05" x2="0.85" y2="0.95">
+      <stop offset="0" stop-color="#ffa451"/>
+      <stop offset="0.55" stop-color="#f26b3a"/>
+      <stop offset="1" stop-color="#d63a20"/>
+    </linearGradient>
+    <linearGradient id="cinder-logo-core" x1="0.5" y1="0" x2="0.5" y2="1">
+      <stop offset="0" stop-color="#ffc061"/>
+      <stop offset="1" stop-color="#f4743b"/>
+    </linearGradient>
+  </defs>
+  <circle cx="256" cy="256" r="248" fill="url(#cinder-logo-disc)"/>
+  <path fill="#fff6ea" d="M256 84C284 150 368 196 368 300C368 372 318 428 256 428C194 428 144 372 144 300C144 248 170 214 196 188C198 222 212 246 236 256C226 196 230 136 256 84Z"/>
+  <path fill="url(#cinder-logo-core)" d="M258 236C274 272 316 296 316 342C316 378 290 404 256 404C222 404 196 378 196 344C196 316 212 298 226 284C228 304 236 316 250 320C244 290 246 262 258 236Z"/>
+  <circle cx="356" cy="142" r="15" fill="#fff6ea"/>
+</svg>
