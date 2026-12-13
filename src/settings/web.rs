@@ -34,6 +34,8 @@ use crate::{install, launcher, update};
 pub const PREFIX: &str = "/__cinder/";
 pub const TOKEN_HEADER: &str = "x-cinder-token";
 const PAGE: &str = include_str!("page.html");
+/// The panel of the layer over Discord (see [`crate::overlay`]).
+const OVERLAY_PAGE: &str = include_str!("../overlay/page.html");
 const MAX_BODY: usize = 256 * 1024;
 
 /// Address of the settings page, token included.
@@ -79,7 +81,10 @@ async fn route(req: Request<Incoming>, app: &Arc<App>) -> Result<Response<Body>>
         return Ok(text(StatusCode::FORBIDDEN, "forbidden"));
     }
     if req.method() == Method::GET && path == "settings" {
-        return Ok(page());
+        return Ok(page(PAGE));
+    }
+    if req.method() == Method::GET && path == "overlay" {
+        return Ok(page(OVERLAY_PAGE));
     }
     if !authorized(req.headers(), app) {
         return Ok(text(StatusCode::FORBIDDEN, "forbidden"));
@@ -163,6 +168,11 @@ async fn route(req: Request<Incoming>, app: &Arc<App>) -> Result<Response<Body>>
             settings::set_mod(app, m, on);
             info!("{} {} (settings page)", m.id(), if on { "on" } else { "off" });
             json_response(&state(app)?)
+        }
+        (Method::GET, "api/message-history") => {
+            let params = crate::util::query_params(query.as_deref());
+            let id = params.get("id").and_then(|id| id.parse::<u64>().ok()).unwrap_or_default();
+            json_response(&message_history(app, id)?)
         }
         (Method::GET, "api/history") => {
             let q = history::Query::from_params(&crate::util::query_params(query.as_deref()));
@@ -405,7 +415,7 @@ async fn read_body(req: Request<Incoming>) -> Result<bytes::Bytes> {
     Ok(Limited::new(req.into_body(), MAX_BODY).collect().await.map_err(|e| anyhow::anyhow!("{e}"))?.to_bytes())
 }
 
-fn page() -> Response<Body> {
+fn page(html: &'static str) -> Response<Body> {
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
@@ -417,8 +427,28 @@ fn page() -> Response<Body> {
             "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; \
              img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
         )
-        .body(full(PAGE))
+        .body(full(html))
         .expect("page response")
+}
+
+/// What cinder kept of a message, for the layer's panel: its last text, and
+/// its earlier versions with when each was replaced.
+fn message_history(app: &App, id: u64) -> Result<Value> {
+    let Some(stored) = app.store.get(id)? else { return Ok(json!({ "found": false })) };
+    let author = &stored.json["author"];
+    let versions: Vec<Value> = app
+        .store
+        .history_times(id)?
+        .into_iter()
+        .map(|(content, replaced)| json!({ "content": content, "replaced": replaced }))
+        .collect();
+    Ok(json!({
+        "found": true,
+        "deleted": stored.deleted,
+        "content": stored.content,
+        "author": author["global_name"].as_str().or_else(|| author["username"].as_str()),
+        "versions": versions,
+    }))
 }
 
 fn json_response(value: &Value) -> Result<Response<Body>> {

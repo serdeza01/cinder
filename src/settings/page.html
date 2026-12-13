@@ -131,6 +131,16 @@
           <div class="desc">After installing or updating cinder, a short message from cinder in the first chat you open: what's new and how to open the panel. Only you see it.</div></div>
         <label class="switch"><input type="checkbox" data-path="general.welcome_messages"><span class="slider"></span></label>
       </div>
+      <div class="row">
+        <div class="what"><div class="title">cinder button in Discord (prototype, Windows)</div>
+          <div class="desc">cinder's own button in Discord's top bar, next to the inbox: it opens a cinder panel over Discord, to turn mods on or off without leaving it.</div></div>
+        <label class="switch"><input type="checkbox" data-path="overlay.enabled"><span class="slider"></span></label>
+      </div>
+      <div class="row">
+        <div class="what"><div class="title">Tags on kept messages (prototype, Windows)</div>
+          <div class="desc">A small tag on the messages cinder kept an earlier version of, or kept after their deletion: click it for every version, with the time it changed.</div></div>
+        <label class="switch"><input type="checkbox" data-path="overlay.history_tags"><span class="slider"></span></label>
+      </div>
       <div class="row" style="flex-direction: column; align-items: stretch;">
         <div class="what"><div class="title">Mods turned off in some servers or chats only</div>
           <div class="desc">Easier from Discord: <code>/cinder menu</code> → <b>Turn mods off here only</b>. Or one line each here: <code>server or chat id: mod, mod</code>, then <code># name</code> as a reminder. Mods that work this way: <span id="scopable"></span>.</div></div>

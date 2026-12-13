@@ -104,6 +104,25 @@ pub struct Config {
     pub per_server: PerServerConfig,
     pub filters: FiltersConfig,
     pub online_alerts: OnlineAlertsConfig,
+    pub overlay: OverlayConfig,
+}
+
+/// The layer over Discord (Windows): cinder's own buttons and panels drawn
+/// over Phoenix's window.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OverlayConfig {
+    /// cinder's button in Discord's top bar, with its panel.
+    pub enabled: bool,
+    /// A tag on the messages cinder kept a previous version of, or kept
+    /// after their deletion: click it for the versions.
+    pub history_tags: bool,
+}
+
+impl Default for OverlayConfig {
+    fn default() -> Self {
+        Self { enabled: true, history_tags: true }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

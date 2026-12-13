@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
+<title>cinder</title>
+<style>
+  :root { --bg: #1e1f22; --panel: #2b2d31; --line: #3f4147; --text: #dbdee1; --muted: #949ba4; --ember: #f26b3a; --green: #23a55a; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.4 "Segoe UI", system-ui, sans-serif; user-select: none; }
+  header { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+  header .logo { width: 22px; height: 22px; border-radius: 50%; background: radial-gradient(circle at 40% 35%, #ffd25a, var(--ember) 70%); }
+  header h1 { font-size: 15px; margin: 0; flex: 1; }
+  header small { color: var(--muted); font-weight: normal; margin-left: 4px; }
+  button { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; cursor: pointer; }
+  button:hover { background: #35373c; }
+  button.icon { border: none; background: none; padding: 2px 6px; color: var(--muted); font-size: 16px; }
+  button.icon:hover { color: var(--text); }
+  main { padding: 8px 10px 12px; }
+  .notice { background: #f0b2321f; border: 1px solid #f0b23255; border-radius: 6px; padding: 8px 10px; margin: 4px 0 8px; display: flex; gap: 8px; align-items: center; }
+  .notice span { flex: 1; }
+  details { border-radius: 6px; margin: 2px 0; }
+  summary { cursor: pointer; padding: 7px 6px; border-radius: 6px; list-style: none; display: flex; gap: 8px; }
+  summary::-webkit-details-marker { display: none; }
+  summary:hover { background: var(--panel); }
+  summary .count { margin-left: auto; color: var(--muted); font-size: 12px; }
+  .mod { display: flex; align-items: center; gap: 10px; padding: 6px 6px 6px 30px; }
+  .mod .what { flex: 1; min-width: 0; }
+  .mod .name { font-weight: 600; }
+  .mod .label { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .switch { position: relative; width: 36px; height: 20px; flex: none; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .slider { position: absolute; inset: 0; background: #4e5058; border-radius: 10px; cursor: pointer; transition: .15s; }
+  .slider::before { content: ""; position: absolute; width: 14px; height: 14px; left: 3px; top: 3px; background: white; border-radius: 50%; transition: .15s; }
+  input:checked + .slider { background: var(--green); }
+  input:checked + .slider::before { transform: translateX(16px); }
+  footer { display: flex; gap: 8px; padding: 0 10px 12px; }
+  footer button { flex: 1; }
+  .version { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 8px 0; }
+  .version .when { color: var(--muted); font-size: 12px; display: flex; gap: 8px; align-items: center; margin-bottom: 4px; }
+  .version .when span { flex: 1; }
+  .version .text { white-space: pre-wrap; word-break: break-word; user-select: text; }
+  .version.now { border-color: #f26b3a66; }
+  .version.deleted .text { color: #f23f43; }
+  .empty { color: var(--muted); padding: 16px 6px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="logo" aria-hidden="true"></div>
+  <h1 id="title">cinder</h1>
+  <button class="icon" id="settings" title="All settings (browser)">⚙</button>
+  <button class="icon" id="close" title="Close (Esc)">✕</button>
+</header>
+<main id="main"></main>
+<footer id="footer"></footer>
+<script>
+const params = new URLSearchParams(location.search);
+if (params.get("t")) { sessionStorage.setItem("cinder-token", params.get("t")); }
+const TOKEN = sessionStorage.getItem("cinder-token") || "";
+const VIEW = params.get("view") || "panel";
+history.replaceState(null, "", location.pathname);
+const $ = (id) => document.getElementById(id);
+const post = (m) => window.ipc && window.ipc.postMessage(m);
+function el(tag, attrs, ...children) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k.startsWith("on")) e.addEventListener(k.slice(2), v); else if (k === "class") e.className = v; else e.setAttribute(k, v);
+  }
+  for (const c of children) e.append(c);
+  return e;
+}
+async function api(method, path, body) {
+  const res = await fetch("/__cinder/" + path, {
+    method, headers: { "x-cinder-token": TOKEN, "content-type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+function fit() { requestAnimationFrame(() => post("height:" + Math.ceil(document.documentElement.scrollHeight))); }
+$("close").onclick = () => post("close");
+$("settings").onclick = () => post("settings");
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") post("close"); });
+
+// The panel: every mod by category, switched right here.
+let opened = new Set(JSON.parse(localStorage.getItem("cinder-open") || '["messages"]'));
+function renderPanel(s) {
+  $("title").replaceChildren("cinder", el("small", {}, s.version));
+  const main = $("main");
+  main.replaceChildren();
+  if (s.safe_mode) {
+    main.append(el("div", { class: "notice" }, el("span", {}, "Mods are paused: Discord works without them."),
+      el("button", { onclick: () => api("POST", "api/safe-mode", { on: false }).then(renderPanel) }, "Resume")));
+  }
+  for (const c of s.categories) {
+    const mods = s.mods.filter((m) => m.category === c.id);
+    if (!mods.length) continue;
+    const on = mods.filter((m) => m.on).length;
+    const d = el("details", {}, el("summary", {}, c.emoji + " " + c.label, el("span", { class: "count" }, `${on} of ${mods.length} on`)));
+    d.open = opened.has(c.id);
+    d.addEventListener("toggle", () => { d.open ? opened.add(c.id) : opened.delete(c.id); localStorage.setItem("cinder-open", JSON.stringify([...opened])); fit(); });
+    for (const m of mods) {
+      const input = el("input", { type: "checkbox" });
+      input.checked = m.on;
+      input.onchange = () => api("PUT", "api/mod", { id: m.id, on: input.checked }).then(renderPanel).catch(() => { input.checked = !input.checked; });
+      d.append(el("div", { class: "mod" }, el("div", { class: "what" }, el("div", { class: "name" }, m.name), el("div", { class: "label" }, m.label)),
+        el("label", { class: "switch" }, input, el("span", { class: "slider" }))));
+    }
+    main.append(d);
+  }
+  const paused = !!s.safe_mode;
+  $("footer").replaceChildren(
+    el("button", { onclick: () => api("POST", "api/safe-mode", { on: !paused }).then(renderPanel) }, paused ? "Resume the mods" : "Pause all mods"),
+    el("button", { onclick: () => post("settings") }, "All settings"));
+  fit();
+}
+
+// A message: what cinder kept of it, newest first.
+function when(unix) { return new Date(unix * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }); }
+function renderMessage(m) {
+  $("title").replaceChildren("Kept versions", el("small", {}, m.author || ""));
+  const main = $("main");
+  main.replaceChildren();
+  $("footer").replaceChildren();
+  if (!m.found) { main.append(el("div", { class: "empty" }, "cinder no longer has this message.")); fit(); return; }
+  const card = (cls, label, text) => {
+    const copy = el("button", { class: "icon", title: "Copy", onclick: () => navigator.clipboard.writeText(text) }, "⧉");
+    return el("div", { class: "version " + cls }, el("div", { class: "when" }, el("span", {}, label), copy), el("div", { class: "text" }, text || "(no text)"));
+  };
+  main.append(card(m.deleted ? "now deleted" : "now", m.deleted ? "Deleted · last version" : "Now", m.content));
+  const versions = [...m.versions].reverse();
+  versions.forEach((v, i) => main.append(card("", `Before · replaced ${when(v.replaced)}`, v.content)));
+  if (!versions.length) main.append(el("div", { class: "empty" }, "No earlier version: it was deleted as it was."));
+  fit();
+}
+
+async function load() {
+  try {
+    if (VIEW.startsWith("message-")) renderMessage(await api("GET", "api/message-history?id=" + VIEW.slice(8)));
+    else renderPanel(await api("GET", "api/settings"));
+  } catch (e) {
+    $("main").replaceChildren(el("div", { class: "empty" }, "cinder did not answer: " + e.message));
+    fit();
+  }
+}
+load();
+</script>
+</body>
+</html>

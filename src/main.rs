@@ -18,6 +18,7 @@ mod http_hooks;
 mod install;
 mod journal;
 mod launcher;
+mod overlay;
 mod plugins;
 mod proxy;
 mod safe_mode;
@@ -388,6 +389,7 @@ fn run_app(paths: Paths, cfg: Config, verbose: bool, start: Start, wait_port: bo
     rt.spawn(plugins::status::run(app.clone()));
     rt.spawn(plugins::guilds::run(app.clone()));
     rt.spawn(plugins::reminders::run(app.clone()));
+    overlay::start(app.clone());
 
     {
         let cfg = app.cfg();

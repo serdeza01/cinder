@@ -50,6 +50,10 @@ Mods for **Discord Phoenix**, Discord's new native client written in Rust. Think
 - **Translate** (right-click a message), **Original images**, **Always animate**, **New server settings** (mute the servers you join), **Voice narrator**, **DeArrow** for YouTube previews.
 - **Show hidden channels** and **Experiments** (off by default: they go further against Discord's rules).
 
+### Over Discord (prototype, Windows)
+
+cinder can also draw its own windows over Discord's, placed with what Phoenix tells Windows' accessibility about its interface (the way a screen reader reads it): Phoenix itself is not touched. A **cinder button** in Discord's top bar opens a panel with every mod; a small **tag** on the messages cinder kept an earlier version of (✎) or kept after their deletion (✕) shows every version when clicked. Both can be turned off on the settings page.
+
 ### Buttons in Discord
 
 Phoenix's menus cannot be changed, but Phoenix shows the apps you added. cinder adds its own app, answered by cinder itself on your computer (nothing goes to Discord):

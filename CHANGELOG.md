@@ -4,6 +4,12 @@ All notable changes to cinder are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+### Added
+- **A layer over Discord** (prototype, Windows): cinder draws its own windows over Phoenix's, placed with what Phoenix tells Windows' accessibility about its interface (as a screen reader reads it; Phoenix itself is not touched).
+  - A **cinder button** in Discord's top bar, left of the inbox, opens a cinder panel over Discord: every mod by category, switched right there, pause all mods, all settings.
+  - A **tag on the messages cinder kept** an earlier version of (✎ and how many) or kept after their deletion (✕), after the time of the message or in the avatar column: click it for every version, newest first, with when each was replaced.
+  - Both can be turned off on the settings page (**Discord**).
+
 ## [0.7.0] - 2026-12-12
 
 Online alerts, reminders, mod health, your own messages in the logger, and choosing your Discord versions.
