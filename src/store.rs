@@ -177,7 +177,9 @@ impl Store {
     }
 
     /// Among these messages, those kept after a deletion or with previous
-    /// versions: id → (deleted, number of previous versions).
+    /// versions: id → (deleted, number of previous versions). For the tags
+    /// of the layer over Discord (Windows only for now).
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn kept_among(&self, ids: &[u64]) -> Result<std::collections::HashMap<u64, (bool, usize)>> {
         let mut out = std::collections::HashMap::new();
         if ids.is_empty() {
