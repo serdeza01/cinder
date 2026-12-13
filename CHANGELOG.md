@@ -4,6 +4,16 @@ All notable changes to cinder are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+### Added
+- **Rich panels**: cinder's messages in Discord use Discord's newer message layout, drawn by Discord itself. `/cinder menu` is a box with the ember, a section for each category with its **Open** button, then the quick actions; a category shows each mod with its description and an **On**/**Off** button beside it (with pages when there are many); reminders and **Turn mods off here only** work the same way, and the welcome message, server facts and every other answer come in the same box. Turn off **Rich panels** on the settings page (**Discord**) to go back to plain text and rows of buttons; a panel too large for Discord falls back to them too.
+- **Mod options in Discord**: in a category of `/cinder menu`, **⚙️ Options of a mod…** opens the mod's panel: what it does, its **On**/**Off** button and each of its options, changed right there (switches, menus, and a window for texts, numbers and lists). API keys are never shown.
+- **Someone's panel**: right-click someone → Apps → cinder → **About them** shows everything cinder knows about them and what you can do, on one page. Their picture, status and devices, what they are doing, their voice channel, whether they are your friend, since when they are on Discord and in the server, the group DMs you share, their previous names and their ReviewDB reviews; buttons for your own nickname for them, online alerts, writing a review and their permissions in the server. It replaces the four separate entries of that menu.
+- **A real logo**: a flame on an ember disc, for cinder's app in Discord, the icon near the clock, the settings page and, on Windows, `cinder.exe` itself (Start menu, taskbar).
+
+### Fixed
+- **Online alerts** stayed silent in several cases. Someone who came online while you were in Do not disturb was dropped: cinder now tells you who came online when you leave it. Someone back within 5 minutes was taken for a reconnection: it is now 90 seconds. People who are not your friends are also followed through the member lists of the servers Phoenix shows, and are only announced once cinder has seen them offline (instead of being announced, or missed, at random). When nothing is shown, the log says why, and someone's panel says when Discord sends no status for them.
+- What's new, in the message after an update, showed each change cut after 110 characters, sometimes in the middle of a word or of a command: it now shows the whole first sentence of each change.
+
 ## [0.7.0] - 2026-12-12
 
 Online alerts, reminders, mod health, your own messages in the logger, and choosing your Discord versions.

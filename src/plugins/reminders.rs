@@ -462,7 +462,8 @@ mod tests {
         let (t, d) = rx.try_recv().unwrap();
         assert_eq!(t, "MESSAGE_CREATE");
         assert_eq!(d["channel_id"], "11", "in the chat you were last in");
-        assert!(d["content"].as_str().unwrap().contains("https://discord.com/channels/@me/3/7"));
+        // In the text of the message, or of its panel (rich layout).
+        assert!(d.to_string().contains("https://discord.com/channels/@me/3/7"));
         assert!(app.reminders.upcoming().is_empty());
     }
 }

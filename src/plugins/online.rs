@@ -1,35 +1,42 @@
 //! Online alerts: a notification when people you chose come online.
 //!
 //! Discord tells Phoenix about presences: your friends' when Discord has
-//! loaded (READY_SUPPLEMENTAL), then each change (PRESENCE_UPDATE). cinder
+//! loaded (READY_SUPPLEMENTAL), then each change (PRESENCE_UPDATE); other
+//! people's only in servers, through those events or the member lists
+//! Phoenix shows (GUILD_MEMBER_LIST_UPDATE, GUILD_MEMBERS_CHUNK). cinder
 //! watches the people listed in `[online_alerts] people` and notifies when
 //! one goes from offline to online, idle or Do not disturb. Someone back
-//! within five minutes (a reconnection) is not announced again, and nobody
-//! more than once every ten minutes.
+//! within 90 seconds (a reconnection) is not announced again, and nobody more
+//! than once every ten minutes. While you are in Do not disturb, the people
+//! who come online are kept and announced together when you leave it.
+//!
+//! An offline status is only taken as known for friends (Discord always
+//! sends theirs) or once seen: for anyone else, cinder first has to see them
+//! offline, so that someone online all along is not announced.
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use serde_json::{json, Value};
+use tracing::info;
 
 use crate::config::Config;
 use crate::plugins::presence::presence_user_id;
 use crate::state::App;
 
 /// Back within this long after going offline: a reconnection, not announced.
-const RECONNECT: Duration = Duration::from_secs(5 * 60);
+const RECONNECT: Duration = Duration::from_secs(90);
 /// At most one notification per person in this long.
 const COOLDOWN: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Debug, Default)]
 pub struct State {
-    /// The presences Discord sent when it loaded are known: someone not in
-    /// them is offline.
-    baseline: bool,
     /// Last status of each watched person.
     status: HashMap<u64, String>,
     offline_since: HashMap<u64, Instant>,
     alerted: HashMap<u64, Instant>,
+    /// People who came online while you were in Do not disturb, in order.
+    missed: Vec<u64>,
 }
 
 /// The user id at the start of a line of the list.
@@ -61,7 +68,7 @@ pub fn on_supplemental(app: &App, d: &Value) {
     let watched = watched(&app.cfg());
     let mut s = app.session.lock().unwrap();
     let online = &mut s.online;
-    online.baseline = true;
+    online.missed.clear();
     let presences = &d["merged_presences"];
     let friends = presences["friends"].as_array().into_iter().flatten();
     let members = presences["guilds"].as_array().into_iter().flatten().flat_map(|g| g.as_array().into_iter().flatten());
@@ -71,9 +78,23 @@ pub fn on_supplemental(app: &App, d: &Value) {
             online.status.insert(id, status.to_string());
         }
     }
-    for id in watched {
-        online.status.entry(id).or_insert_with(|| "offline".into());
+    // Friends not in the list are offline; for anyone else, it is not known.
+    let friends: Vec<u64> = watched.into_iter().filter(|id| s.received.is_friend(*id)).collect();
+    for id in friends {
+        s.online.status.entry(id).or_insert_with(|| "offline".into());
     }
+}
+
+/// Someone's name for a notification: as you listed them, as Discord sent
+/// it, or as cinder knows it.
+fn name_for(cfg: &Config, s: &crate::state::Session, id: u64, user: &Value) -> String {
+    listed_name(cfg, id)
+        .or_else(|| user["global_name"].as_str().or_else(|| user["username"].as_str()).map(str::to_string))
+        .or_else(|| {
+            let known = s.users_full.get(&id)?;
+            known["global_name"].as_str().or_else(|| known["username"].as_str()).map(str::to_string)
+        })
+        .unwrap_or_else(|| "Someone".into())
 }
 
 /// Someone's presence changed.
@@ -87,13 +108,7 @@ pub fn on_presence(app: &App, d: &Value) {
     let name = {
         let mut s = app.session.lock().unwrap();
         let dnd = crate::plugins::status::is_dnd(&s);
-        let known = s.users_full.get(&id).and_then(|u| u["global_name"].as_str().or_else(|| u["username"].as_str()));
-        let name = listed_name(&cfg, id)
-            .or_else(|| {
-                d["user"]["global_name"].as_str().or_else(|| d["user"]["username"].as_str()).map(str::to_string)
-            })
-            .or_else(|| known.map(str::to_string))
-            .unwrap_or_else(|| "Someone".into());
+        let name = name_for(&cfg, &s, id, &d["user"]);
         let o = &mut s.online;
         let now = Instant::now();
         let old = o.status.insert(id, new.to_string());
@@ -101,15 +116,29 @@ pub fn on_presence(app: &App, d: &Value) {
             o.offline_since.insert(id, now);
             return;
         }
-        // Without the first presences, someone never seen may have been online all along.
-        let came_online = match old.as_deref() {
-            Some("offline") => true,
-            None => o.baseline,
-            Some(_) => false,
-        };
+        // Only from a known offline: someone seen for the first time may
+        // have been online all along.
+        if old.as_deref() != Some("offline") {
+            return;
+        }
         let reconnected = o.offline_since.get(&id).is_some_and(|t| now.duration_since(*t) < RECONNECT);
         let recent = o.alerted.get(&id).is_some_and(|t| now.duration_since(*t) < COOLDOWN);
-        if !came_online || reconnected || recent || !cfg.mods.online_alerts || (cfg.online_alerts.quiet_in_dnd && dnd) {
+        let skipped = if !cfg.mods.online_alerts {
+            Some("the mod is off")
+        } else if reconnected {
+            Some("back within 90 seconds (a reconnection)")
+        } else if recent {
+            Some("already announced in the last 10 minutes")
+        } else if cfg.online_alerts.quiet_in_dnd && dnd {
+            if !o.missed.contains(&id) {
+                o.missed.push(id);
+            }
+            Some("you are in Do not disturb: kept until you leave it")
+        } else {
+            None
+        };
+        if let Some(why) = skipped {
+            info!("online alert not shown: {why}");
             return;
         }
         o.alerted.insert(id, now);
@@ -122,6 +151,79 @@ pub fn on_presence(app: &App, d: &Value) {
     };
     app.notify(&format!("🟢 {name} is online{state}"), &devices(&d["client_status"]));
     app.health.acted("online-alerts");
+}
+
+/// The presences in a server's member list (GUILD_MEMBER_LIST_UPDATE) or in
+/// a chunk of its members (GUILD_MEMBERS_CHUNK): how cinder follows people
+/// who are not your friends.
+pub fn on_member_presences(app: &App, d: &Value) {
+    let watched = watched(&app.cfg());
+    if watched.is_empty() {
+        return;
+    }
+    let mut seen = Vec::new();
+    for p in d["presences"].as_array().into_iter().flatten() {
+        if presence_user_id(p).is_some_and(|id| watched.contains(&id)) {
+            seen.push(p.clone());
+        }
+    }
+    for op in d["ops"].as_array().into_iter().flatten() {
+        for item in op["items"].as_array().into_iter().flatten().chain(op.get("item")) {
+            let member = &item["member"];
+            let Some(id) =
+                presence_user_id(&member["presence"]).or_else(|| crate::util::snowflake(&member["user"]["id"]))
+            else {
+                continue;
+            };
+            if !watched.contains(&id) || !member["presence"].is_object() {
+                continue;
+            }
+            let mut p = member["presence"].clone();
+            if let Some(obj) = p.as_object_mut() {
+                obj.insert("user".into(), json!({ "id": id.to_string() }));
+            }
+            seen.push(p);
+        }
+    }
+    for p in seen {
+        on_presence(app, &p);
+    }
+}
+
+/// You left Do not disturb: one notification for the people who came online
+/// meanwhile and still are.
+pub fn dnd_ended(app: &App) {
+    let cfg = app.cfg();
+    let names: Vec<String> = {
+        let mut s = app.session.lock().unwrap();
+        let missed = std::mem::take(&mut s.online.missed);
+        let now = Instant::now();
+        let still: Vec<u64> =
+            missed.into_iter().filter(|id| s.online.status.get(id).is_some_and(|st| st != "offline")).collect();
+        for id in &still {
+            s.online.alerted.insert(*id, now);
+        }
+        still.iter().map(|id| name_for(&cfg, &s, *id, &Value::Null)).collect()
+    };
+    if names.is_empty() || !cfg.mods.online_alerts {
+        return;
+    }
+    let (title, text) = match names.as_slice() {
+        [one] => (format!("🟢 {one} came online"), "While you were in Do not disturb".to_string()),
+        all => (
+            format!("🟢 {} people came online", all.len()),
+            format!("While you were in Do not disturb: {}", all.join(", ")),
+        ),
+    };
+    app.notify(&title, &text);
+    app.health.acted("online-alerts");
+}
+
+/// Is someone's status known to cinder (friends always; anyone else once
+/// seen in a server)?
+pub fn status_known(app: &App, id: u64) -> bool {
+    let s = app.session.lock().unwrap();
+    s.received.is_friend(id) || s.presences.contains_key(&id) || s.online.status.contains_key(&id)
 }
 
 /// "On mobile 📱", "On desktop 💻 and web 🌐"…
@@ -151,10 +253,15 @@ pub fn toggle(app: &App, id: u64, name: &str) -> bool {
         }
     });
     if !watching {
-        // Their status now, so that only a change is announced.
+        // Their status now, so that only a change is announced: offline for
+        // a friend cinder has no presence of, unknown for anyone else.
         let mut s = app.session.lock().unwrap();
-        let status = s.presences.get(&id).and_then(|p| p["status"].as_str()).unwrap_or("offline").to_string();
-        s.online.status.insert(id, status);
+        let known = s.presences.get(&id).and_then(|p| p["status"].as_str()).map(str::to_string);
+        let status = known.or_else(|| s.received.is_friend(id).then(|| "offline".to_string()));
+        match status {
+            Some(status) => s.online.status.insert(id, status),
+            None => s.online.status.remove(&id),
+        };
     }
     !watching
 }
@@ -179,13 +286,24 @@ mod tests {
 
     const ALEX: u64 = 42;
 
+    /// Sam is not a friend: Discord sends their status in servers only.
+    const SAM: u64 = 7;
+
+    /// Alex is a friend, Sam is not; both are watched.
     fn app() -> std::sync::Arc<App> {
         let app = App::for_tests();
         crate::settings::update(&app, |c| {
             c.mods.online_alerts = true;
-            c.online_alerts.people = vec![format!("{ALEX}  # Alex"), "not an id".into()];
+            c.online_alerts.people = vec![format!("{ALEX}  # Alex"), format!("{SAM} # Sam"), "not an id".into()];
         });
+        let ready = format!(r#"{{"d":{{"relationships":[{{"id":"{ALEX}","type":1}}]}}}}"#);
+        crate::plugins::received::on_ready(&app, ready.as_bytes()).unwrap();
         app
+    }
+
+    /// A long time ago, for "offline for a while".
+    fn long_ago() -> Instant {
+        Instant::now() - Duration::from_secs(600)
     }
 
     fn presence(id: u64, status: &str) -> Value {
@@ -205,7 +323,7 @@ mod tests {
     #[test]
     fn reads_the_list() {
         let app = app();
-        assert_eq!(watched(&app.cfg()), HashSet::from([ALEX]));
+        assert_eq!(watched(&app.cfg()), HashSet::from([ALEX, SAM]));
         assert_eq!(listed_name(&app.cfg(), ALEX).as_deref(), Some("Alex"));
         assert_eq!(person_id("  123 # x"), Some(123));
         assert_eq!(person_id("# 123"), None);
@@ -236,11 +354,11 @@ mod tests {
 
         on_presence(&app, &presence(ALEX, "offline"));
         on_presence(&app, &presence(ALEX, "online"));
-        assert!(notices(&app).is_empty(), "back within five minutes");
+        assert!(notices(&app).is_empty(), "back within 90 seconds");
 
         // Offline for a while: announced.
         on_presence(&app, &presence(ALEX, "offline"));
-        let long_ago = Instant::now() - Duration::from_secs(600);
+        let long_ago = long_ago();
         app.session.lock().unwrap().online.offline_since.insert(ALEX, long_ago);
         on_presence(&app, &presence(ALEX, "idle"));
         assert_eq!(notices(&app)[0].0, "🟢 Alex is online (idle)");
@@ -265,8 +383,88 @@ mod tests {
 
         let app = self::app();
         supplemental(&app, &[]);
-        on_presence(&app, &presence(7, "online"));
+        on_presence(&app, &presence(99, "online"));
         assert!(notices(&app).is_empty(), "not in the list");
+        on_presence(&app, &presence(SAM, "online"));
+        assert!(notices(&app).is_empty(), "not a friend, never seen offline: maybe online all along");
+    }
+
+    fn set_status(app: &App, status: &str) {
+        let op = format!(r#"{{"op":3,"d":{{"status":"{status}","since":0,"activities":[],"afk":false}}}}"#);
+        crate::plugins::status::from_phoenix(app, &op);
+    }
+
+    #[test]
+    fn do_not_disturb_keeps_alerts_for_later() {
+        let app = app();
+        supplemental(&app, &[]);
+        set_status(&app, "dnd");
+        on_presence(&app, &presence(ALEX, "online"));
+        assert!(notices(&app).is_empty(), "quiet in Do not disturb");
+        set_status(&app, "online");
+        let n = notices(&app);
+        assert_eq!(n, vec![("🟢 Alex came online".to_string(), "While you were in Do not disturb".to_string())]);
+        set_status(&app, "dnd");
+        set_status(&app, "online");
+        assert!(notices(&app).is_empty(), "told once");
+
+        // Two people, one gone again: only who is still online.
+        let app = self::app();
+        supplemental(&app, &[]);
+        on_member_presences(&app, &json!({ "presences": [presence(SAM, "offline")] }));
+        app.session.lock().unwrap().online.offline_since.insert(SAM, long_ago());
+        set_status(&app, "dnd");
+        on_presence(&app, &presence(ALEX, "online"));
+        on_presence(&app, &presence(SAM, "online"));
+        on_presence(&app, &presence(ALEX, "offline"));
+        set_status(&app, "online");
+        assert_eq!(notices(&app)[0].0, "🟢 Sam came online");
+
+        // Asked to tell anyway.
+        let app = self::app();
+        crate::settings::update(&app, |c| c.online_alerts.quiet_in_dnd = false);
+        supplemental(&app, &[]);
+        set_status(&app, "dnd");
+        on_presence(&app, &presence(ALEX, "online"));
+        assert_eq!(notices(&app)[0].0, "🟢 Alex is online");
+    }
+
+    #[test]
+    fn follows_people_who_are_not_friends_in_member_lists() {
+        let app = app();
+        supplemental(&app, &[]);
+        let list = |status: &str| {
+            json!({ "ops": [
+                { "op": "SYNC", "items": [{ "group": { "id": "online" } }, { "member": { "user": { "id": SAM.to_string() }, "presence": { "status": status, "client_status": { "desktop": status } } } }] },
+                { "op": "UPDATE", "item": { "member": { "user": { "id": "99" }, "presence": { "status": status } } } },
+            ]})
+        };
+        on_member_presences(&app, &list("offline"));
+        assert_eq!(app.session.lock().unwrap().online.status.get(&SAM).map(String::as_str), Some("offline"));
+        app.session.lock().unwrap().online.offline_since.insert(SAM, long_ago());
+        on_member_presences(&app, &list("online"));
+        let n = notices(&app);
+        assert_eq!(n.len(), 1, "only the watched person");
+        assert_eq!(n[0], ("🟢 Sam is online".to_string(), "On desktop 💻".to_string()));
+        // Odd shapes are ignored.
+        on_member_presences(&app, &json!({ "ops": [{ "items": [1, { "member": 2 }] }, 3], "presences": "x" }));
+    }
+
+    #[test]
+    fn a_new_watch_knows_offline_only_for_friends() {
+        let app = app();
+        crate::settings::update(&app, |c| c.online_alerts.people.clear());
+        assert!(toggle(&app, ALEX, "Alex"));
+        assert!(toggle(&app, SAM, "Sam"));
+        let s = app.session.lock().unwrap();
+        assert_eq!(
+            s.online.status.get(&ALEX).map(String::as_str),
+            Some("offline"),
+            "a friend without presence is offline"
+        );
+        assert_eq!(s.online.status.get(&SAM), None, "not known for others");
+        drop(s);
+        assert!(status_known(&app, ALEX) && !status_known(&app, SAM));
     }
 
     fn app_with_off() -> std::sync::Arc<App> {

@@ -210,7 +210,8 @@ pub async fn usrbg_picture(user: u64) -> Result<(String, Bytes)> {
 
 // ---- ReviewDB ----
 
-async fn reviews(user: u64) -> Option<(u64, Vec<String>)> {
+/// How many ReviewDB reviews someone has, and a few of them as quotes.
+pub async fn reviews(user: u64) -> Option<(u64, Vec<String>)> {
     let v = get_json(&format!("https://manti.vendicated.dev/api/reviewdb/users/{user}/reviews")).await.ok()?;
     let count = v["reviewCount"].as_u64().unwrap_or(0);
     let lines: Vec<String> = v["reviews"]

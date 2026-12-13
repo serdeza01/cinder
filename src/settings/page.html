@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <title>cinder settings</title>
+<link rel="icon" href="data:image/svg+xml,<!--logo-url-->">
 <style>
   :root {
     --bg: #1e1f22; --panel: #2b2d31; --panel-2: #313338; --line: #3f4147;
@@ -17,8 +18,8 @@
   body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 "gg sans", "Segoe UI", system-ui, -apple-system, sans-serif; }
   main { max-width: 760px; margin: 0 auto; padding: 32px 20px 64px; }
   header { display: flex; align-items: center; gap: 14px; margin-bottom: 28px; }
-  .logo { width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center; font-size: 26px;
-          background: radial-gradient(circle at 35% 30%, var(--ember-2), var(--ember) 60%, #b8401a); }
+  .logo { width: 44px; height: 44px; flex: none; }
+  .logo svg { width: 100%; height: 100%; display: block; }
   h1 { margin: 0; font-size: 22px; letter-spacing: .2px; }
   .sub { color: var(--muted); font-size: 13px; }
   .pill { margin-left: auto; font-size: 12px; padding: 4px 10px; border-radius: 99px; background: #23a55a22; color: #57f287; border: 1px solid #23a55a55; }
@@ -86,7 +87,7 @@
 <body>
 <main>
   <header>
-    <div class="logo" aria-hidden="true">🔥</div>
+    <div class="logo" aria-hidden="true"><!--logo--></div>
     <div>
       <h1>cinder</h1>
       <div class="sub" id="sub">Mods for Discord Phoenix</div>
@@ -130,6 +131,11 @@
         <div class="what"><div class="title">Message after an update</div>
           <div class="desc">After installing or updating cinder, a short message from cinder in the first chat you open: what's new and how to open the panel. Only you see it.</div></div>
         <label class="switch"><input type="checkbox" data-path="general.welcome_messages"><span class="slider"></span></label>
+      </div>
+      <div class="row">
+        <div class="what"><div class="title">Rich panels</div>
+          <div class="desc">cinder's messages in Discord (<code>/cinder menu</code>, reminders…) use Discord's newer layout: a box with a section for each mod and its button beside it. Turn off for plain text and rows of buttons.</div></div>
+        <label class="switch"><input type="checkbox" data-path="general.rich_panels"><span class="slider"></span></label>
       </div>
       <div class="row" style="flex-direction: column; align-items: stretch;">
         <div class="what"><div class="title">Mods turned off in some servers or chats only</div>

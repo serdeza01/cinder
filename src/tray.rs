@@ -32,31 +32,20 @@ cinder adds mods to Discord Phoenix.
 
 Open Discord as usual: cinder starts it for you. Turn each mod on or off from this menu, from Settings… (every option), or in Discord with !cinder mods.";
 
-/// Icon: a small ember (orange to red disc).
-fn ember_icon() -> Result<Icon> {
+/// cinder's logo (a flame on an ember disc), 256 pixels wide, rendered from
+/// `assets/logo.svg`.
+pub const LOGO_PNG: &[u8] = include_bytes!("../assets/logo.png");
+
+/// Icon: the logo, small.
+fn logo_icon() -> Result<Icon> {
     const SIZE: u32 = 32;
-    Ok(Icon::from_rgba(ember_rgba(SIZE), SIZE, SIZE)?)
+    Ok(Icon::from_rgba(logo_rgba(SIZE)?, SIZE, SIZE)?)
 }
 
-/// The ember, `size` pixels wide, as RGBA (tray icon, app icon in Discord).
-pub fn ember_rgba(size: u32) -> Vec<u8> {
-    let mut rgba = Vec::with_capacity((size * size * 4) as usize);
-    let scale = size as f32 / 32.0;
-    let c = (size as f32 - 1.0) / 2.0;
-    for y in 0..size {
-        for x in 0..size {
-            let dx = x as f32 - c;
-            let dy = y as f32 - c - 1.5 * scale;
-            let d = (dx * dx + dy * dy).sqrt() / (14.0 * scale);
-            let alpha = ((1.0 - d) * 12.0).clamp(0.0, 1.0);
-            let t = d.clamp(0.0, 1.0);
-            let r = 255.0;
-            let g = 210.0 * (1.0 - t) + 50.0 * t;
-            let b = 90.0 * (1.0 - t) + 40.0 * t;
-            rgba.extend_from_slice(&[r as u8, g as u8, b as u8, (alpha * 255.0) as u8]);
-        }
-    }
-    rgba
+/// The logo, `size` pixels wide, as RGBA.
+pub fn logo_rgba(size: u32) -> Result<Vec<u8>> {
+    let logo = image::load_from_memory_with_format(LOGO_PNG, image::ImageFormat::Png)?;
+    Ok(logo.resize_exact(size, size, image::imageops::FilterType::Lanczos3).into_rgba8().into_raw())
 }
 
 struct Items {
@@ -355,7 +344,7 @@ fn handle(app: &Arc<App>, rt: &Handle, items: &Items, event: &MenuEvent) -> Next
 }
 
 fn tray_icon(app: &App, menu: Menu) -> Result<TrayIcon> {
-    Ok(TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip(tooltip(app)).with_icon(ember_icon()?).build()?)
+    Ok(TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip(tooltip(app)).with_icon(logo_icon()?).build()?)
 }
 
 /// Shows the tray icon and runs the Windows message loop until "Quit".

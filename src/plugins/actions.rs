@@ -249,7 +249,7 @@ pub async fn read_all(app: &App) -> Result<usize> {
     Ok(unread.len())
 }
 
-fn created_at(id: u64) -> u64 {
+pub fn created_at(id: u64) -> u64 {
     ((id >> 22) + DISCORD_EPOCH_MS) / 1000
 }
 
