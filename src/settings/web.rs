@@ -81,7 +81,7 @@ async fn route(req: Request<Incoming>, app: &Arc<App>) -> Result<Response<Body>>
         return Ok(text(StatusCode::FORBIDDEN, "forbidden"));
     }
     if req.method() == Method::GET && path == "settings" {
-        return Ok(page(PAGE));
+        return Ok(page(page_html()));
     }
     if req.method() == Method::GET && path == "overlay" {
         return Ok(page(OVERLAY_PAGE));
@@ -451,6 +451,28 @@ fn message_history(app: &App, id: u64) -> Result<Value> {
     }))
 }
 
+/// The page, with cinder's logo in its header and as its icon.
+fn page_html() -> &'static str {
+    static HTML: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        const LOGO: &str = include_str!("../../assets/logo.svg");
+        // As a data: URL (the page's rules allow data: pictures only).
+        let url: String = LOGO
+            .chars()
+            .map(|c| match c {
+                '"' => "'".to_string(),
+                '#' => "%23".to_string(),
+                '%' => "%25".to_string(),
+                '<' => "%3C".to_string(),
+                '>' => "%3E".to_string(),
+                '\n' | '\r' => " ".to_string(),
+                c => c.to_string(),
+            })
+            .collect();
+        PAGE.replace("<!--logo-->", LOGO).replace("<!--logo-url-->", &url)
+    });
+    &HTML
+}
+
 fn json_response(value: &Value) -> Result<Response<Body>> {
     Ok(Response::builder()
         .status(StatusCode::OK)
@@ -470,6 +492,16 @@ fn text(status: StatusCode, body: &str) -> Response<Body> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_page_shows_the_logo() {
+        let html = page_html();
+        assert!(!html.contains("<!--logo"), "every place of the logo is filled");
+        assert!(html.contains("<div class=\"logo\" aria-hidden=\"true\"><svg"));
+        assert!(html.contains("href=\"data:image/svg+xml,%3Csvg"));
+        let icon = html.split("data:image/svg+xml,").nth(1).unwrap().split('"').next().unwrap();
+        assert!(!icon.contains('#') && !icon.contains('<'), "the icon's URL is encoded");
+    }
 
     #[test]
     fn only_local_hosts_are_allowed() {

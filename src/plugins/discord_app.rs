@@ -25,16 +25,21 @@ use tracing::{info, warn};
 use crate::plugins::actions;
 use crate::plugins::commands::{self, next_snowflake, now_rfc3339};
 use crate::plugins::reminders::{self, Draft, Reminder};
+use crate::plugins::rich_ui;
+use crate::settings::catalog::{OptKind, OptionInfo};
 use crate::settings::{self, scopes, Category, Mod};
 use crate::state::App;
 use crate::update;
 use crate::util::snowflake;
 
+mod person;
+
 /// The app's id: a made-up snowflake that no real app uses.
 pub const APP_ID: u64 = 1_337_000_000_000_000_001;
-/// Looks like a Discord image hash; cinder serves the picture itself.
-pub const ICON_HASH: &str = "c1de7e3b0e5f4a7c9d2b1a0f8e6c4d21";
-const COMMANDS_VERSION: u64 = 1_337_000_000_000_000_100;
+/// Looks like a Discord image hash; cinder serves the picture itself. Change
+/// it with the logo: Phoenix keeps pictures by their address.
+pub const ICON_HASH: &str = "c1de7e3b0e5f4a7c9d2b1a0f8e6c4d22";
+const COMMANDS_VERSION: u64 = 1_337_000_000_000_000_101;
 
 const CHAT_INPUT: u64 = 1;
 const USER_COMMAND: u64 = 2;
@@ -52,6 +57,11 @@ const SUCCESS: u64 = 3;
 const DANGER: u64 = 4;
 const LINK_BUTTON: u64 = 5;
 
+/// Only you see the message.
+const EPHEMERAL: u64 = 64;
+/// Mods per page of a rich panel (Discord allows 40 components a message).
+const PAGE: usize = 8;
+
 /// Right-click a message → Apps.
 pub const FORGET_MESSAGE: &str = "Forget its history";
 pub const TRANSLATE: &str = "Translate";
@@ -63,6 +73,12 @@ pub const SET_NICKNAME: &str = "Set my nickname for them";
 pub const PERMISSIONS: &str = "Server permissions";
 pub const WRITE_REVIEW: &str = "Write a ReviewDB review";
 pub const ONLINE_ALERTS: &str = "Online alerts";
+/// Everything about someone, and what you can do (see [`person`]).
+pub const ABOUT: &str = "About them";
+/// Commands no longer listed (their actions are in someone's panel). They
+/// keep their place in the list, so that the ids of the others stay the same,
+/// and are still answered for a Discord that remembers them.
+const RETIRED: [&str; 4] = [SET_NICKNAME, PERMISSIONS, WRITE_REVIEW, ONLINE_ALERTS];
 
 /// The app as listed with the commands.
 fn application() -> Value {
@@ -149,9 +165,11 @@ fn commands() -> &'static [Value] {
             // Added last: the ids of the others stay the same.
             (MESSAGE_COMMAND, REMIND_ME, "", json!([])),
             (USER_COMMAND, ONLINE_ALERTS, "", json!([])),
+            (USER_COMMAND, ABOUT, "", json!([])),
         ];
         defs.into_iter()
             .enumerate()
+            .filter(|(_, (_, name, _, _))| !RETIRED.contains(name))
             .map(|(i, (kind, name, description, options))| {
                 let mut cmd = json!({
                     "id": (APP_ID + 1 + i as u64).to_string(),
@@ -206,23 +224,9 @@ pub fn is_icon_path(path: &str) -> bool {
     ["/app-icons/", "/avatars/"].iter().any(|p| path.strip_prefix(p).is_some_and(|rest| rest.starts_with(&id)))
 }
 
-/// The app's picture: the ember, as a PNG.
+/// The app's picture: cinder's logo, as a PNG.
 pub fn icon_png() -> Bytes {
-    static PNG: OnceLock<Bytes> = OnceLock::new();
-    PNG.get_or_init(|| {
-        const SIZE: u32 = 128;
-        let mut out = Vec::new();
-        let encoder = image::codecs::png::PngEncoder::new(&mut out);
-        let _ = image::ImageEncoder::write_image(
-            encoder,
-            &crate::tray::ember_rgba(SIZE),
-            SIZE,
-            SIZE,
-            image::ExtendedColorType::Rgba8,
-        );
-        Bytes::from(out)
-    })
-    .clone()
+    Bytes::from_static(crate::tray::LOGO_PNG)
 }
 
 /// The JSON of an interaction request (sent as JSON or as multipart with a
@@ -250,6 +254,9 @@ struct View {
     content: String,
     components: Vec<Value>,
     embeds: Vec<Value>,
+    /// The same view as a rich panel (see [`rich_ui`]). Empty: the classic
+    /// view in a box, unless it has embeds.
+    rich: Vec<Value>,
 }
 
 impl View {
@@ -328,14 +335,18 @@ fn message(app: &App, payload: &Value, interaction_id: &str, channel_id: u64, id
         option = &option["options"][0];
     }
     let name = name.as_str();
+    let (content, embeds, components, flags) = match rich_layout(app, view) {
+        Some(panel) => (String::new(), Vec::new(), panel, EPHEMERAL | rich_ui::IS_COMPONENTS_V2),
+        None => (view.content.clone(), view.embeds.clone(), view.components.clone(), EPHEMERAL),
+    };
     let mut msg = json!({
         "id": id.to_string(),
         "channel_id": channel_id.to_string(),
         "type": if command_type == CHAT_INPUT { 20 } else { 23 },
-        "content": view.content,
+        "content": content,
         "author": bot_user(),
         "attachments": [],
-        "embeds": view.embeds,
+        "embeds": embeds,
         "mentions": [],
         "mention_roles": [],
         "mention_everyone": false,
@@ -343,8 +354,8 @@ fn message(app: &App, payload: &Value, interaction_id: &str, channel_id: u64, id
         "tts": false,
         "timestamp": now_rfc3339(),
         "edited_timestamp": null,
-        "flags": 64,
-        "components": view.components,
+        "flags": flags,
+        "components": components,
         "application_id": APP_ID.to_string(),
         "webhook_id": APP_ID.to_string(),
         "interaction": { "id": interaction_id, "type": APPLICATION_COMMAND, "name": name, "user": me },
@@ -361,6 +372,31 @@ fn message(app: &App, payload: &Value, interaction_id: &str, channel_id: u64, id
         msg["guild_id"] = json!(guild);
     }
     msg
+}
+
+/// The view as a rich panel, numbered, when that layout is on and the panel
+/// fits Discord's limits.
+fn rich_layout(app: &App, view: &View) -> Option<Vec<Value>> {
+    if !app.cfg().general.rich_panels {
+        return None;
+    }
+    let mut panel = if !view.rich.is_empty() {
+        view.rich.clone()
+    } else if view.embeds.is_empty() {
+        rich_ui::simple(&view.content, &view.components)
+    } else {
+        return None;
+    };
+    if !rich_ui::fits(&panel) {
+        warn!(
+            "cinder app: a rich panel over Discord's limits ({} components, {} characters): classic layout",
+            rich_ui::count(&panel),
+            rich_ui::text_len(&panel)
+        );
+        return None;
+    }
+    rich_ui::number(&mut panel);
+    Some(panel)
 }
 
 fn button(style: u64, label: &str, emoji: &str, custom_id: &str) -> Value {
@@ -383,31 +419,40 @@ fn home(app: &App, note: Option<&str>) -> View {
         "🔥 **cinder {}** · mods for Discord Phoenix\nPick a category to turn mods on or off. Only you see this message.",
         env!("CARGO_PKG_VERSION")
     );
+    // Lines about cinder itself, under the title.
+    let mut news = Vec::new();
     if let (true, Some(latest)) = (status.available, &status.latest) {
-        content.push_str(&format!("\n⬆️ cinder **{latest}** is out."));
+        news.push(format!("⬆️ cinder **{latest}** is out."));
     }
     let flagged = app.health.flagged(&cfg);
     if !flagged.is_empty() {
         let names: Vec<&str> = flagged.iter().filter_map(|f| Mod::find(&f.id)).map(|m| m.name()).collect();
-        content.push_str(&format!("\n⚠️ May have stopped working: {} (settings page → Health).", names.join(", ")));
+        news.push(format!("⚠️ May have stopped working: {} (settings page → Health).", names.join(", ")));
+    }
+    for line in &news {
+        content.push_str(&format!("\n{line}"));
     }
     if let Some(note) = note {
         content.push_str(&format!("\n\n{note}"));
     }
-    let options: Vec<Value> = Category::ALL
+    // Each category with how many of its mods are on.
+    let categories: Vec<(Category, usize, usize)> = Category::ALL
         .iter()
         .filter_map(|c| {
             let mods: Vec<Mod> = Mod::in_category(*c).collect();
-            if mods.is_empty() {
-                return None;
-            }
             let on = mods.iter().filter(|m| m.is_on(&cfg)).count();
-            Some(json!({
+            (!mods.is_empty()).then_some((*c, on, mods.len()))
+        })
+        .collect();
+    let options: Vec<Value> = categories
+        .iter()
+        .map(|(c, on, total)| {
+            json!({
                 "label": c.label(),
                 "value": c.id(),
-                "description": format!("{on} of {} on", mods.len()),
+                "description": format!("{on} of {total} on"),
                 "emoji": { "name": c.emoji() },
-            }))
+            })
         })
         .collect();
     let mut actions = vec![
@@ -419,6 +464,33 @@ fn home(app: &App, note: Option<&str>) -> View {
     if status.available && status.can_install {
         actions.insert(0, button(SUCCESS, "Update cinder", "⬆️", "cinder:update"));
     }
+    let more = vec![
+        button(SECONDARY, "Turn mods off here only", "📍", "cinder:here"),
+        button(SECONDARY, "Reminders", "⏰", "cinder:reminders"),
+    ];
+
+    // Rich: a title with the ember, then one section per category.
+    let mut parts = vec![rich_ui::section(
+        format!("### cinder {}\n-# Mods for Discord Phoenix · only you see this panel", env!("CARGO_PKG_VERSION")),
+        rich_ui::cinder_icon(),
+    )];
+    let mut lines = news;
+    lines.extend(note.map(str::to_string));
+    if !lines.is_empty() {
+        parts.push(rich_ui::text(lines.join("\n")));
+    }
+    parts.push(rich_ui::separator(true));
+    for (c, on, total) in &categories {
+        let style = if *on > 0 { PRIMARY } else { SECONDARY };
+        parts.push(rich_ui::section(
+            format!("{} **{}**\n-# {on} of {total} on", c.emoji(), c.label()),
+            button(style, "Open", "", &format!("cinder:cat:{}", c.id())),
+        ));
+    }
+    parts.push(rich_ui::separator(true));
+    parts.push(row(actions.clone()));
+    parts.push(row(more.clone()));
+
     View {
         content,
         embeds: Vec::new(),
@@ -432,18 +504,86 @@ fn home(app: &App, note: Option<&str>) -> View {
                 "max_values": 1,
             })]),
             row(actions),
-            row(vec![
-                button(SECONDARY, "Turn mods off here only", "📍", "cinder:here"),
-                button(SECONDARY, "Reminders", "⏰", "cinder:reminders"),
-            ]),
+            row(more),
         ],
+        rich: vec![rich_ui::container(parts)],
     }
 }
 
-/// A category: one button per mod (green when on).
-fn category_view(app: &App, category: Category, note: Option<&str>) -> View {
+/// The page of a rich panel that shows the item at `index`.
+fn page_of(index: usize) -> usize {
+    index / PAGE
+}
+
+/// The number of pages for `len` items, and `page` kept within them.
+fn pages(len: usize, page: usize) -> (usize, usize) {
+    let count = len.div_ceil(PAGE).max(1);
+    (count, page.min(count - 1))
+}
+
+/// "Previous" and "Next" buttons, when there is more than one page.
+fn page_buttons(page: usize, count: usize, custom_id: impl Fn(usize) -> String) -> Vec<Value> {
+    let mut buttons = Vec::new();
+    if page > 0 {
+        buttons.push(button(SECONDARY, "Previous", "⬅️", &custom_id(page - 1)));
+    }
+    if page + 1 < count {
+        buttons.push(button(SECONDARY, "Next", "➡️", &custom_id(page + 1)));
+    }
+    buttons
+}
+
+/// " · page 2 of 3", or nothing for a single page.
+fn page_line(page: usize, count: usize) -> String {
+    if count > 1 {
+        format!(" · page {} of {count}", page + 1)
+    } else {
+        String::new()
+    }
+}
+
+/// A category: one button per mod (green when on). The rich panel shows a
+/// section per mod, with its button beside it, `PAGE` mods at a time.
+fn category_view(app: &App, category: Category, page: usize, note: Option<&str>) -> View {
     let cfg = app.cfg();
     let mods: Vec<Mod> = Mod::in_category(category).collect();
+    let flagged = app.health.flagged(&cfg);
+    let (count, page) = pages(mods.len(), page);
+    let mut parts = vec![rich_ui::text(format!(
+        "### {} {}\n-# Click a button to turn a mod on or off{}",
+        category.emoji(),
+        category.label(),
+        page_line(page, count)
+    ))];
+    if let Some(note) = note {
+        parts.push(rich_ui::text(note));
+    }
+    parts.push(rich_ui::separator(false));
+    for m in mods.iter().skip(page * PAGE).take(PAGE) {
+        let on = m.is_on(&cfg);
+        let mut line = format!("**{}**\n-# {}", m.name(), m.label());
+        if flagged.iter().any(|f| f.id == m.id()) {
+            line.push_str("\n-# ⚠️ May have stopped working (settings page → Health)");
+        }
+        let toggle = button(
+            if on { SUCCESS } else { SECONDARY },
+            if on { "On" } else { "Off" },
+            "",
+            &format!("cinder:toggle:{}", m.id()),
+        );
+        parts.push(rich_ui::section(line, toggle));
+    }
+    let shown: Vec<Mod> = mods.iter().skip(page * PAGE).take(PAGE).copied().collect();
+    if let Some(menu) = options_menu(&shown) {
+        parts.push(menu);
+    }
+    parts.push(rich_ui::separator(false));
+    let mut nav = vec![button(SECONDARY, "Back", "◀️", "cinder:home")];
+    nav.extend(page_buttons(page, count, |p| format!("cinder:page:{}:{p}", category.id())));
+    nav.push(button(SECONDARY, "All options", "⚙️", "cinder:settings"));
+    parts.push(row(nav));
+    let rich = vec![rich_ui::container(parts)];
+
     let mut content = format!("{} **{}** · click a mod to turn it on or off\n", category.emoji(), category.label());
     for m in &mods {
         let mark = if m.is_on(&cfg) { "✅" } else { "⬜" };
@@ -470,11 +610,238 @@ fn category_view(app: &App, category: Category, note: Option<&str>) -> View {
                 .collect())
         })
         .collect();
+    if let Some(menu) = options_menu(&mods).filter(|_| components.len() < 4) {
+        components.push(menu);
+    }
     components.push(row(vec![
         button(SECONDARY, "Back", "◀️", "cinder:home"),
         button(PRIMARY, "All options", "⚙️", "cinder:settings"),
     ]));
-    View { content: content.trim_end().to_string(), components, embeds: Vec::new() }
+    View { content: content.trim_end().to_string(), components, embeds: Vec::new(), rich }
+}
+
+/// A menu to open the options of one of these mods (those that have some).
+fn options_menu(mods: &[Mod]) -> Option<Value> {
+    let entries: Vec<Value> = mods
+        .iter()
+        .filter(|m| !m.info().options.is_empty())
+        .take(25)
+        .map(|m| {
+            let n = m.info().options.len();
+            json!({
+                "label": m.name(),
+                "value": m.id(),
+                "description": format!("{n} option{}", if n == 1 { "" } else { "s" }),
+                "emoji": { "name": "⚙️" },
+            })
+        })
+        .collect();
+    (!entries.is_empty()).then(|| {
+        row(vec![json!({
+            "type": 3,
+            "custom_id": "cinder:options-of",
+            "placeholder": "⚙️ Options of a mod…",
+            "options": entries,
+            "min_values": 1,
+            "max_values": 1,
+        })])
+    })
+}
+
+/// Options never shown in Discord (API keys…).
+fn is_secret(path: &str) -> bool {
+    let leaf = path.rsplit('.').next().unwrap_or(path);
+    leaf.ends_with("key") || leaf.contains("token")
+}
+
+/// An option's value, as shown in its mod's panel.
+fn option_preview(value: &Value, secret: bool) -> String {
+    let quote = |s: &str, width: usize| format!("`{}`", crate::util::one_line(s, width).replace('`', "'"));
+    match value {
+        Value::String(s) if s.trim().is_empty() => "(empty)".into(),
+        Value::Array(items) if items.is_empty() => "(empty)".into(),
+        _ if secret => "•••••• (set)".into(),
+        Value::String(s) => quote(s, 60),
+        Value::Array(items) => {
+            let first = items[0].as_str().unwrap_or_default();
+            let more = if items.len() > 1 { format!(" and {} more", items.len() - 1) } else { String::new() };
+            format!("{}{more}", quote(first, 50))
+        }
+        Value::Number(n) => format!("**{n}**"),
+        other => other.to_string(),
+    }
+}
+
+/// An option of a mod, by its number in the mod's list.
+fn option_of(m: Mod, index: &str) -> Option<(usize, &'static OptionInfo)> {
+    let i: usize = index.parse().ok()?;
+    m.info().options.get(i).map(|o| (i, o))
+}
+
+/// A mod in full: what it does, its On/Off button and its options, each
+/// changed right here (buttons, menus, or a window for text and numbers).
+fn mod_view(app: &App, m: Mod, page: usize, note: Option<&str>) -> View {
+    let cfg = app.cfg();
+    let info = m.info();
+    let on = m.is_on(&cfg);
+    let mut head = format!("### {}\n{}", info.name, info.description);
+    if let Some(warning) = info.warning {
+        head.push_str(&format!("\n-# ⚠️ {warning}"));
+    }
+    if app.health.flagged(&cfg).iter().any(|f| f.id == m.id()) {
+        head.push_str("\n-# ⚠️ May have stopped working (settings page → Health)");
+    }
+    let (count, page) = pages(info.options.len(), page);
+    let toggle = button(
+        if on { SUCCESS } else { SECONDARY },
+        if on { "On" } else { "Off" },
+        "",
+        &format!("cinder:modtoggle:{}:{page}", m.id()),
+    );
+    let mut parts = vec![rich_ui::section(head, toggle)];
+    if let Some(note) = note {
+        parts.push(rich_ui::text(note));
+    }
+    let mut summary = Vec::new();
+    if !info.options.is_empty() {
+        parts.push(rich_ui::separator(false));
+        parts.push(rich_ui::text(format!("**Options**{}", page_line(page, count))));
+    }
+    for (i, o) in info.options.iter().enumerate() {
+        let value = settings::get_option(&cfg, o.path).unwrap_or(Value::Null);
+        let secret = is_secret(o.path);
+        summary.push(format!(
+            "• {}: {}",
+            o.label,
+            match value {
+                Value::Bool(b) =>
+                    if b {
+                        "on".to_string()
+                    } else {
+                        "off".to_string()
+                    },
+                ref v => option_preview(v, secret),
+            }
+        ));
+        if i / PAGE != page {
+            continue;
+        }
+        let id = |kind: &str| format!("cinder:{kind}:{}:{i}", m.id());
+        match o.kind {
+            OptKind::Bool => {
+                let v = value.as_bool().unwrap_or_default();
+                let style = if v { SUCCESS } else { SECONDARY };
+                parts.push(rich_ui::section(o.label, button(style, if v { "On" } else { "Off" }, "", &id("opt"))));
+            }
+            OptKind::Select { choices } => {
+                let current = value.as_str().unwrap_or_default();
+                let entries: Vec<Value> = choices
+                    .iter()
+                    .take(25)
+                    .map(|(v, label)| json!({ "label": label, "value": v, "default": *v == current }))
+                    .collect();
+                parts.push(rich_ui::text(o.label));
+                parts.push(row(vec![json!({
+                    "type": 3, "custom_id": id("optsel"), "options": entries, "min_values": 1, "max_values": 1,
+                })]));
+            }
+            _ => parts.push(rich_ui::section(
+                format!("{}\n-# {}", o.label, option_preview(&value, secret)),
+                button(SECONDARY, "Edit", "✏️", &id("optedit")),
+            )),
+        }
+    }
+    let category = info.category;
+    let index = Mod::in_category(category).position(|x| x == m).unwrap_or_default();
+    let back = button(SECONDARY, "Back", "◀️", &format!("cinder:page:{}:{}", category.id(), page_of(index)));
+    let all = button(SECONDARY, "All options", "⚙️", "cinder:settings");
+    parts.push(rich_ui::separator(false));
+    let mut nav = vec![back.clone()];
+    nav.extend(page_buttons(page, count, |p| format!("cinder:modpage:{}:{p}", m.id())));
+    nav.push(all.clone());
+    parts.push(row(nav));
+
+    // Classic: what it does and its options, changed on the settings page.
+    let mut content = format!("**{}** · {}\n{}", info.name, if on { "on" } else { "off" }, info.description);
+    if !summary.is_empty() {
+        content.push_str(&format!("\n\n**Options**\n{}", summary.join("\n")));
+    }
+    if let Some(note) = note {
+        content.push_str(&format!("\n\n{note}"));
+    }
+    let classic_toggle = button(
+        if on { SUCCESS } else { SECONDARY },
+        info.name,
+        if on { "✅" } else { "⬜" },
+        &format!("cinder:modtoggle:{}:0", m.id()),
+    );
+    View {
+        content: content.chars().take(1900).collect(),
+        components: vec![row(vec![classic_toggle]), row(vec![back, all])],
+        embeds: Vec::new(),
+        rich: vec![rich_ui::container(parts)],
+    }
+}
+
+/// The window to change a text, a number or a list.
+fn option_window(m: Mod, i: usize, o: &OptionInfo, cfg: &crate::config::Config) -> Reply {
+    let value = settings::get_option(cfg, o.path).unwrap_or(Value::Null);
+    let secret = is_secret(o.path);
+    let (style, prefill, hint) = match o.kind {
+        OptKind::Number { min, max } => (1, value.to_string(), format!("A number from {min} to {max}")),
+        OptKind::Lines { placeholder } => {
+            let lines: Vec<&str> = value.as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            (2, lines.join("\n"), placeholder.to_string())
+        }
+        OptKind::Text { .. } if secret => (1, String::new(), "Leave empty to keep the current one".to_string()),
+        OptKind::Text { placeholder } => (1, value.as_str().unwrap_or_default().to_string(), placeholder.to_string()),
+        _ => return Reply::Message(View::text("This option is changed with its button.")),
+    };
+    if prefill.chars().count() > 4000 {
+        return Reply::Message(View::text(
+            "This list is too long to edit in Discord: use **All options** (settings page).",
+        ));
+    }
+    let short = |s: &str, max: usize| -> String {
+        if s.chars().count() <= max {
+            s.to_string()
+        } else {
+            format!("{}…", s.chars().take(max - 1).collect::<String>())
+        }
+    };
+    let mut input = json!({
+        "type": 4,
+        "custom_id": "value",
+        "label": short(o.label, 45),
+        "style": style,
+        "required": false,
+        "max_length": 4000,
+        "value": prefill,
+    });
+    if !hint.is_empty() {
+        input["placeholder"] = json!(short(&hint, 100));
+    }
+    Reply::Modal {
+        custom_id: format!("cinder:optset:{}:{i}", m.id()),
+        title: short(m.name(), 45),
+        components: vec![row(vec![input])],
+    }
+}
+
+/// A window of [`option_window`] was sent: the new value, or why not.
+fn option_from_window(o: &OptionInfo, text: &str) -> Result<Option<Value>, String> {
+    match o.kind {
+        OptKind::Number { min, max } => match text.trim().parse::<i64>() {
+            Ok(n) if (min..=max).contains(&n) => Ok(Some(json!(n))),
+            _ => Err(format!("⚠️ **{}**: pick a number from {min} to {max}.", o.label)),
+        },
+        OptKind::Lines { .. } => {
+            Ok(Some(json!(text.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>())))
+        }
+        OptKind::Text { .. } if is_secret(o.path) && text.trim().is_empty() => Ok(None),
+        OptKind::Text { .. } => Ok(Some(json!(text.trim()))),
+        _ => Ok(None),
+    }
 }
 
 /// Where "only here" applies: the server, or with `chat` this chat only.
@@ -493,17 +860,24 @@ fn place_for(app: &App, guild: Option<u64>, channel: u64, chat: bool) -> (u64, S
     }
 }
 
+/// The mods listed by [`here_view`]: those that act on chats and are on, or
+/// turned off in this place.
+fn here_mods(cfg: &crate::config::Config, place: u64) -> Vec<Mod> {
+    let off = scopes::off_in(cfg, place);
+    scopes::SCOPABLE
+        .iter()
+        .filter_map(|id| Mod::find(id))
+        .filter(|m| m.is_on(cfg) || off.iter().any(|o| o == m.id()))
+        .collect()
+}
+
 /// The mods that act on chats, with a button each to turn them off in this
 /// server (or chat) only.
-fn here_view(app: &App, guild: Option<u64>, channel: u64, chat: bool) -> View {
+fn here_view(app: &App, guild: Option<u64>, channel: u64, chat: bool, page: usize) -> View {
     let cfg = app.cfg();
     let (place, name, kind) = place_for(app, guild, channel, chat);
     let off = scopes::off_in(&cfg, place);
-    let mods: Vec<Mod> = scopes::SCOPABLE
-        .iter()
-        .filter_map(|id| Mod::find(id))
-        .filter(|m| m.is_on(&cfg) || off.iter().any(|o| o == m.id()))
-        .collect();
+    let mods = here_mods(&cfg, place);
     let mut content = format!("📍 **Mods in {name}** · click a mod to turn it off here only\n");
     if mods.is_empty() {
         content.push_str("None of the mods that act on chats is on.");
@@ -542,8 +916,37 @@ fn here_view(app: &App, guild: Option<u64>, channel: u64, chat: bool) -> View {
             button(SECONDARY, "This channel only", "#️⃣", "cinder:here:chat")
         });
     }
+
+    // Rich: a section per mod, its button saying whether it works here.
+    let (count, page) = pages(mods.len(), page);
+    let mut parts = vec![rich_ui::text(format!(
+        "### 📍 Mods in {name}\n-# Turn a mod off in this {kind} only: everywhere else it stays as it is{}",
+        page_line(page, count)
+    ))];
+    parts.push(rich_ui::separator(false));
+    if mods.is_empty() {
+        parts.push(rich_ui::text("None of the mods that act on chats is on."));
+    }
+    for m in mods.iter().skip(page * PAGE).take(PAGE) {
+        let here = !off.iter().any(|o| o == m.id());
+        let (style, label) = if here { (SUCCESS, "On here") } else { (SECONDARY, "Off here") };
+        parts.push(rich_ui::section(
+            format!("**{}**\n-# {}", m.name(), m.label()),
+            button(style, label, "", &format!("cinder:here-toggle:{kind}:{}", m.id())),
+        ));
+    }
+    parts.push(rich_ui::separator(false));
+    let mut rich_nav = nav.clone();
+    rich_nav.extend(page_buttons(page, count, |p| format!("cinder:here-page:{kind}:{p}")));
+    parts.push(row(rich_nav));
+
     components.push(row(nav));
-    View { content: content.trim_end().to_string(), components, embeds: Vec::new() }
+    View {
+        content: content.trim_end().to_string(),
+        components,
+        embeds: Vec::new(),
+        rich: vec![rich_ui::container(parts)],
+    }
 }
 
 async fn read_all_text(app: &App) -> String {
@@ -601,6 +1004,7 @@ fn help_view() -> View {
     View {
         content: format!("{}\n-# Everything is also in the panel: `/cinder menu`.", commands::HELP),
         embeds: Vec::new(),
+        rich: Vec::new(),
         components: vec![row(vec![button(SECONDARY, "Back", "◀️", "cinder:home")])],
     }
 }
@@ -636,7 +1040,7 @@ async fn respond(app: &Arc<App>, payload: &Value) -> Reply {
                     "snipe" => Reply::Message(View::text(actions::snipe(app, channel_id.unwrap_or_default()))),
                     "server" => Reply::Message(match snowflake(&payload["guild_id"]) {
                         Some(guild) => match actions::server_info(app, guild).await {
-                            Ok(embed) => View { embeds: vec![embed], ..Default::default() },
+                            Ok(embed) => View { rich: rich_ui::from_embed(&embed), embeds: vec![embed], ..Default::default() },
                             Err(e) => View::text(format!("Could not load this server: {e:#}")),
                         },
                         None => View::text("This is not a server."),
@@ -713,33 +1117,18 @@ async fn respond(app: &Arc<App>, payload: &Value) -> Reply {
                                 .unwrap_or_else(|e| format!("Could not show the previews: {e:#}")),
                         ))
                     }
+                    ABOUT => {
+                        let user = &data["resolved"]["users"][target.to_string()];
+                        let member = &data["resolved"]["members"][target.to_string()];
+                        Reply::Message(person::open(app, target, user, member, snowflake(&payload["guild_id"])).await)
+                    }
                     WRITE_REVIEW => {
                         let user = &data["resolved"]["users"][target.to_string()];
                         let name = user["global_name"].as_str().or_else(|| user["username"].as_str()).unwrap_or("them");
-                        if crate::plugins::external::reviewdb_token(app).is_none() {
-                            Reply::Message(View {
-                                content: "⭐ To write reviews, cinder connects to ReviewDB with your Discord account, like \
-                                          Vencord does: Discord lets ReviewDB's app know who you are (nothing else), and \
-                                          ReviewDB gives cinder a key, kept on this computer."
-                                    .into(),
-                                components: vec![row(vec![button(PRIMARY, "Connect ReviewDB", "⭐", "cinder:reviewdb-connect")])],
-                                embeds: Vec::new(),
-                            })
-                        } else {
-                            Reply::Modal {
-                                custom_id: format!("cinder:review:{target}"),
-                                title: crate::util::one_line(&format!("Review of {name}"), 40),
-                                components: vec![row(vec![json!({
-                                    "type": 4,
-                                    "custom_id": "comment",
-                                    "label": "Your review (public on ReviewDB)",
-                                    "style": 2,
-                                    "min_length": 1,
-                                    "max_length": 1000,
-                                    "required": true,
-                                    "placeholder": "Everyone using ReviewDB will see it",
-                                })])],
-                            }
+                        match person::review_start(app, target, name) {
+                            // From the menu, not from a panel: a new message.
+                            Reply::Update(view) => Reply::Message(view),
+                            window => window,
                         }
                     }
                     ONLINE_ALERTS => {
@@ -769,41 +1158,56 @@ async fn respond(app: &Arc<App>, payload: &Value) -> Reply {
                     SET_NICKNAME => {
                         let user = &data["resolved"]["users"][target.to_string()];
                         let name = user["global_name"].as_str().or_else(|| user["username"].as_str()).unwrap_or("them");
-                        let current = crate::plugins::presence::local_nickname(&app.cfg(), target).unwrap_or_default();
-                        Reply::Modal {
-                            custom_id: format!("cinder:nick:{target}"),
-                            title: crate::util::one_line(&format!("My nickname for {name}"), 40),
-                            components: vec![row(vec![json!({
-                                "type": 4,
-                                "custom_id": "nickname",
-                                "label": "Nickname (empty to remove it)",
-                                "style": 1,
-                                "min_length": 0,
-                                "max_length": 32,
-                                "required": false,
-                                "value": current,
-                                "placeholder": "Only you will see it",
-                            })])],
-                        }
+                        person::nickname_window(app, target, name)
                     }
                     other => Reply::Message(View::text(format!("Unknown action: {other}"))),
                 }
             }
             _ => Reply::Message(home(app, None)),
         },
+        MESSAGE_COMPONENT if data["custom_id"].as_str().is_some_and(person::is_button) => {
+            person::button_clicked(app, payload).await
+        }
         MESSAGE_COMPONENT => component(app, payload, channel_id),
-        MODAL_SUBMIT => match data["custom_id"].as_str().and_then(|c| c.strip_prefix("cinder:review:")) {
-            Some(user) => {
-                let user = user.parse().unwrap_or_default();
-                let comment = modal_value(data, "comment");
-                Reply::Message(View::text(match crate::plugins::external::add_review(app, user, &comment).await {
-                    Ok(answer) => format!("⭐ {answer}"),
-                    Err(e) => format!("Could not post the review: {e:#}"),
-                }))
-            }
-            None => modal_submit(app, data),
-        },
+        MODAL_SUBMIT if data["custom_id"].as_str().is_some_and(|c| c.starts_with("cinder:optset:")) => {
+            option_submitted(app, payload)
+        }
+        MODAL_SUBMIT if data["custom_id"].as_str().is_some_and(person::is_window) => {
+            person::window_sent(app, payload).await
+        }
+        MODAL_SUBMIT => modal_submit(app, data),
         _ => Reply::Message(home(app, None)),
+    }
+}
+
+/// The window of an option was sent: the option changes, and the mod's
+/// panel shows it (in place when Phoenix says which message it came from).
+fn option_submitted(app: &Arc<App>, payload: &Value) -> Reply {
+    let data = &payload["data"];
+    let mut parts = data["custom_id"].as_str().unwrap_or_default().split(':').skip(2);
+    let Some(m) = parts.next().and_then(Mod::find) else {
+        return Reply::Message(View::text("This mod no longer exists."));
+    };
+    let Some((i, o)) = parts.next().and_then(|i| option_of(m, i)) else {
+        return Reply::Message(mod_view(app, m, 0, None));
+    };
+    let note = match option_from_window(o, &modal_value(data, "value")) {
+        Ok(Some(value)) => {
+            if settings::set_option(app, o.path, value) {
+                info!("{} changed (Discord panel)", o.path);
+                format!("✅ **{}** saved.", o.label)
+            } else {
+                format!("⚠️ **{}** could not be saved.", o.label)
+            }
+        }
+        Ok(None) => format!("**{}** is unchanged.", o.label),
+        Err(why) => why,
+    };
+    let view = mod_view(app, m, page_of(i), Some(&note));
+    if snowflake(&payload["message_id"]).is_some() {
+        Reply::Update(view)
+    } else {
+        Reply::Message(view)
     }
 }
 
@@ -838,23 +1242,6 @@ fn modal_submit(app: &Arc<App>, data: &Value) -> Reply {
             },
         });
     }
-    if let Some(user) = custom_id.strip_prefix("cinder:nick:").and_then(|u| u.parse::<u64>().ok()) {
-        let nickname = value("nickname").replace(':', " ");
-        settings::update(app, |c| {
-            c.local_names
-                .names
-                .retain(|line| line.split_once(':').and_then(|(id, _)| id.trim().parse::<u64>().ok()) != Some(user));
-            if !nickname.is_empty() {
-                c.local_names.names.push(format!("{user}: {nickname}"));
-                c.mods.local_nicknames = true;
-            }
-        });
-        return Reply::Message(View::text(if nickname.is_empty() {
-            "✅ Your nickname for them is removed.".to_string()
-        } else {
-            format!("✅ You now see them as **{nickname}**. Only you see it.")
-        }));
-    }
     Reply::Message(View::text("Saved."))
 }
 
@@ -879,17 +1266,19 @@ fn reminder_link(r: &Reminder, width: usize) -> String {
 fn online_view(id: u64, name: &str, watching: bool) -> View {
     let (content, label, emoji) = if watching {
         (
-            format!("🟢 cinder will tell you when **{name}** comes online (a notification on your computer).\n-# Someone back within 5 minutes is not announced again. Everyone you chose: settings page → Online alerts."),
+            format!("🟢 cinder will tell you when **{name}** comes online (a notification on your computer).\n-# Not when they are back within 90 seconds (a reconnection). Everyone you chose: settings page → Online alerts."),
             "Stop",
             "🔕",
         )
     } else {
         (format!("🔕 No more alerts when **{name}** comes online."), "Undo", "🟢")
     };
+    let toggle = button(SECONDARY, label, emoji, &format!("cinder:online-toggle:{id}"));
     View {
+        rich: vec![rich_ui::container(vec![rich_ui::section(content.clone(), toggle.clone())])],
         content,
         embeds: Vec::new(),
-        components: vec![row(vec![button(SECONDARY, label, emoji, &format!("cinder:online-toggle:{id}"))])],
+        components: vec![row(vec![toggle])],
     }
 }
 
@@ -900,6 +1289,7 @@ fn remind_view(message_id: u64) -> View {
     View {
         content: "⏰ **Remind me about this message** · when? Only you will see the reminder.".into(),
         embeds: Vec::new(),
+        rich: Vec::new(),
         components: vec![row(vec![
             choice("In 1 hour", "1h"),
             choice("In 3 hours", "3h"),
@@ -914,6 +1304,7 @@ fn reminder_set_view(r: &Reminder) -> View {
     View {
         content: format!("⏰ Reminder set for <t:{0}:F> (<t:{0}:R>): {1}", r.due, reminder_link(r, 80)),
         embeds: Vec::new(),
+        rich: Vec::new(),
         components: vec![row(vec![
             button(SECONDARY, "Cancel it", "🗑️", &format!("cinder:remind-cancel:{}", r.id)),
             button(SECONDARY, "All reminders", "⏰", "cinder:reminders"),
@@ -964,7 +1355,33 @@ fn reminders_view(app: &App, note: Option<&str>) -> View {
         })]));
     }
     components.push(row(vec![button(SECONDARY, "Back", "◀️", "cinder:home")]));
-    View { content: content.trim_end().to_string(), components, embeds: Vec::new() }
+
+    // Rich: a section per reminder, with its own button to cancel it.
+    let mut parts = vec![rich_ui::text("### ⏰ Your reminders\n-# Only you see them, in the chat you are in")];
+    if let Some(note) = note {
+        parts.push(rich_ui::text(note));
+    }
+    parts.push(rich_ui::separator(false));
+    if list.is_empty() {
+        parts.push(rich_ui::text("None yet. Right-click a message → Apps → cinder → **Remind me**."));
+    }
+    for r in list.iter().take(PAGE) {
+        parts.push(rich_ui::section(
+            format!("<t:{}:R> · {}", r.due, reminder_link(r, 80)),
+            button(SECONDARY, "Cancel", "🗑️", &format!("cinder:remind-cancel-list:{}", r.id)),
+        ));
+    }
+    if list.len() > PAGE {
+        parts.push(rich_ui::text(format!("-# …and {} more (settings page).", list.len() - PAGE)));
+    }
+    parts.push(rich_ui::separator(false));
+    parts.push(row(vec![button(SECONDARY, "Back", "◀️", "cinder:home")]));
+    View {
+        content: content.trim_end().to_string(),
+        components,
+        embeds: Vec::new(),
+        rich: vec![rich_ui::container(parts)],
+    }
 }
 
 /// A reminder whose time came, in the chat you were last in (or the
@@ -981,6 +1398,7 @@ pub fn show_reminder(app: &App, r: &Reminder) {
     let view = View {
         content: format!("⏰ **Reminder** · {}\n-# Set for <t:{}:f>", reminder_link(r, 150), r.due),
         embeds: Vec::new(),
+        rich: Vec::new(),
         components: vec![row(vec![
             button(SECONDARY, "In 1 hour", "", &format!("cinder:remind:{}:1h", r.message_id)),
             button(SECONDARY, "Tomorrow (9:00)", "", &format!("cinder:remind:{}:tomorrow", r.message_id)),
@@ -1012,38 +1430,72 @@ fn whats_new() -> Vec<String> {
     section
         .lines()
         .filter_map(|line| line.strip_prefix("- "))
-        .map(|line| crate::util::one_line(&LINK.replace_all(line, "$1"), 110))
+        .map(|line| headline(&LINK.replace_all(line, "$1"), 260))
         .take(6)
         .collect()
 }
 
+/// The first sentence of a changelog entry, at most `max` characters: cut
+/// at a word, never inside `code` or **bold**.
+fn headline(line: &str, max: usize) -> String {
+    let line = line.trim();
+    let first = line.find(". ").map(|i| &line[..=i]).unwrap_or(line);
+    if first.chars().count() <= max {
+        return first.to_string();
+    }
+    let mut cut: String = first.chars().take(max).collect();
+    if let Some(space) = cut.rfind(' ') {
+        cut.truncate(space);
+    }
+    // An opened `code` or **bold** would swallow the rest of the panel.
+    for mark in ["`", "**"] {
+        if cut.matches(mark).count() % 2 == 1 {
+            if let Some(open) = cut.rfind(mark) {
+                cut.truncate(open);
+            }
+        }
+    }
+    format!("{}…", cut.trim_end_matches([' ', ',', ':', ';', '(']))
+}
+
 fn welcome_view() -> View {
     let version = env!("CARGO_PKG_VERSION");
-    let mut content = format!("🔥 **cinder {version}** is running. Only you see this message.\n");
     let news = whats_new();
+    let mut content = format!("🔥 **cinder {version}** is running. Only you see this message.\n");
     if !news.is_empty() {
         content.push_str("\n**What's new**\n");
-        for line in news {
+        for line in &news {
             content.push_str(&format!("• {line}\n"));
         }
     }
-    content
-        .push_str("\nEvery mod is in the panel, sorted by category: the button below, or `/cinder menu` in any chat.");
-    View {
-        content,
-        embeds: Vec::new(),
-        components: vec![row(vec![
-            button(PRIMARY, "Open the panel", "🔥", "cinder:home"),
-            button(SECONDARY, "All options", "⚙️", "cinder:settings"),
-            json!({
-                "type": 2,
-                "style": LINK_BUTTON,
-                "label": "What's new",
-                "url": format!("https://github.com/serdeza01/cinder/releases/tag/v{version}"),
-            }),
-            button(SECONDARY, "Don't show again", "🔕", "cinder:no-welcome"),
-        ])],
+    const HOW: &str = "Every mod is in the panel, sorted by category: the button below, or `/cinder menu` in any chat.";
+    content.push_str(&format!("\n{HOW}"));
+    let buttons = row(vec![
+        button(PRIMARY, "Open the panel", "🔥", "cinder:home"),
+        button(SECONDARY, "All options", "⚙️", "cinder:settings"),
+        json!({
+            "type": 2,
+            "style": LINK_BUTTON,
+            "label": "What's new",
+            "url": format!("https://github.com/serdeza01/cinder/releases/tag/v{version}"),
+        }),
+        button(SECONDARY, "Don't show again", "🔕", "cinder:no-welcome"),
+    ]);
+
+    // Rich: a title with the ember, what's new, then the buttons.
+    let mut parts = vec![rich_ui::section(
+        format!("### cinder {version} is running\n-# Only you see this message"),
+        rich_ui::cinder_icon(),
+    )];
+    if !news.is_empty() {
+        let list: Vec<String> = news.iter().map(|line| format!("• {line}")).collect();
+        parts.push(rich_ui::separator(false));
+        parts.push(rich_ui::text(format!("**What's new**\n{}", list.join("\n"))));
     }
+    parts.push(rich_ui::separator(false));
+    parts.push(rich_ui::text(HOW));
+    parts.push(buttons.clone());
+    View { content, embeds: Vec::new(), components: vec![buttons], rich: vec![rich_ui::container(parts)] }
 }
 
 /// After installing or updating cinder, the first chat you open gets a short
@@ -1085,10 +1537,18 @@ fn component(app: &Arc<App>, payload: &Value, channel_id: Option<u64>) -> Reply 
         return Reply::Update(home(app, None));
     }
     match (parts.next().unwrap_or_default(), parts.next()) {
-        ("category", _) => {
-            let id = data["values"][0].as_str().unwrap_or_default();
+        // The menu of the classic panel, or a category's button in the rich one.
+        ("category", _) | ("cat", _) => {
+            let id = data["values"][0].as_str().or(custom_id.strip_prefix("cinder:cat:")).unwrap_or_default();
             match Category::find(id) {
-                Some(c) => Reply::Update(category_view(app, c, None)),
+                Some(c) => Reply::Update(category_view(app, c, 0, None)),
+                None => Reply::Update(home(app, None)),
+            }
+        }
+        ("page", Some(id)) => {
+            let page = parts.next().and_then(|p| p.parse().ok()).unwrap_or_default();
+            match Category::find(id) {
+                Some(c) => Reply::Update(category_view(app, c, page, None)),
                 None => Reply::Update(home(app, None)),
             }
         }
@@ -1097,10 +1557,64 @@ fn component(app: &Arc<App>, payload: &Value, channel_id: Option<u64>) -> Reply 
                 let on = !m.is_on(&app.cfg());
                 settings::set_mod(app, m, on);
                 info!("{} {} (Discord panel)", m.id(), if on { "on" } else { "off" });
-                Reply::Update(category_view(app, m.info().category, None))
+                let category = m.info().category;
+                let index = Mod::in_category(category).position(|x| x == m).unwrap_or_default();
+                Reply::Update(category_view(app, category, page_of(index), None))
             }
             None => Reply::Update(home(app, Some("This mod no longer exists."))),
         },
+        ("options-of", _) | ("mod", _) => {
+            let id = data["values"][0].as_str().or(custom_id.strip_prefix("cinder:mod:")).unwrap_or_default();
+            match Mod::find(id) {
+                Some(m) => Reply::Update(mod_view(app, m, 0, None)),
+                None => Reply::Update(home(app, Some("This mod no longer exists."))),
+            }
+        }
+        ("modpage", Some(id)) => {
+            let page = parts.next().and_then(|p| p.parse().ok()).unwrap_or_default();
+            match Mod::find(id) {
+                Some(m) => Reply::Update(mod_view(app, m, page, None)),
+                None => Reply::Update(home(app, None)),
+            }
+        }
+        ("modtoggle", Some(id)) => match Mod::find(id) {
+            Some(m) => {
+                let page = parts.next().and_then(|p| p.parse().ok()).unwrap_or_default();
+                let on = !m.is_on(&app.cfg());
+                settings::set_mod(app, m, on);
+                info!("{} {} (Discord panel)", m.id(), if on { "on" } else { "off" });
+                Reply::Update(mod_view(app, m, page, None))
+            }
+            None => Reply::Update(home(app, Some("This mod no longer exists."))),
+        },
+        (kind @ ("opt" | "optsel" | "optedit"), Some(id)) => {
+            let Some(m) = Mod::find(id) else { return Reply::Update(home(app, None)) };
+            let Some((i, o)) = parts.next().and_then(|i| option_of(m, i)) else {
+                return Reply::Update(mod_view(app, m, 0, None));
+            };
+            let cfg = app.cfg();
+            let note = match (kind, o.kind) {
+                ("opt", OptKind::Bool) => {
+                    let on = settings::get_option(&cfg, o.path).and_then(|v| v.as_bool()).unwrap_or_default();
+                    settings::set_option(app, o.path, json!(!on));
+                    None
+                }
+                ("optsel", OptKind::Select { choices }) => {
+                    let picked = data["values"][0].as_str().unwrap_or_default();
+                    match choices.iter().find(|(v, _)| *v == picked) {
+                        Some((v, _)) => {
+                            settings::set_option(app, o.path, json!(v));
+                            None
+                        }
+                        None => Some("⚠️ Unknown choice."),
+                    }
+                }
+                ("optedit", _) => return option_window(m, i, o, &cfg),
+                _ => None,
+            };
+            info!("{} changed (Discord panel)", o.path);
+            Reply::Update(mod_view(app, m, page_of(i), note))
+        }
         ("settings", _) => {
             settings::web::open_page(app);
             Reply::Update(home(app, Some("⚙️ Every option is open in your browser.")))
@@ -1127,7 +1641,12 @@ fn component(app: &Arc<App>, payload: &Value, channel_id: Option<u64>) -> Reply 
         }
         ("here", kind) => {
             let guild = snowflake(&payload["guild_id"]);
-            Reply::Update(here_view(app, guild, channel_id.unwrap_or_default(), kind == Some("chat")))
+            Reply::Update(here_view(app, guild, channel_id.unwrap_or_default(), kind == Some("chat"), 0))
+        }
+        ("here-page", Some(kind)) => {
+            let page = parts.next().and_then(|p| p.parse().ok()).unwrap_or_default();
+            let guild = snowflake(&payload["guild_id"]);
+            Reply::Update(here_view(app, guild, channel_id.unwrap_or_default(), kind == "chat", page))
         }
         ("here-toggle", Some(kind)) => {
             let id = parts.next().unwrap_or_default();
@@ -1140,7 +1659,8 @@ fn component(app: &Arc<App>, payload: &Value, channel_id: Option<u64>) -> Reply 
                 scopes::set(app, place, &name, id, !off);
                 info!("{id} {} in one {kind} (Discord panel)", if off { "back on" } else { "off" });
             }
-            Reply::Update(here_view(app, guild, channel, chat))
+            let index = here_mods(&app.cfg(), place).iter().position(|m| m.id() == id).unwrap_or_default();
+            Reply::Update(here_view(app, guild, channel, chat, page_of(index)))
         }
         ("reviewdb-connect", _) => {
             let app2 = app.clone();
@@ -1148,14 +1668,14 @@ fn component(app: &Arc<App>, payload: &Value, channel_id: Option<u64>) -> Reply 
                 match crate::plugins::external::connect_reviewdb(&app2).await {
                     Ok(()) => app2.notify(
                         "cinder is connected to ReviewDB",
-                        "Right-click someone again → Apps → cinder → Write a ReviewDB review.",
+                        "Right-click someone again → Apps → cinder → About them → Write a review.",
                     ),
                     Err(e) => app2.notify("cinder could not connect to ReviewDB", &format!("{e:#}")),
                 }
             });
             Reply::Update(View::text(
                 "⭐ Connecting to ReviewDB… A notification tells you when it is done. Then right-click the person \
-                 again → Apps → cinder → Write a ReviewDB review.",
+                 again → Apps → cinder → About them → Write a review.",
             ))
         }
         ("remind", Some(message)) => {
@@ -1189,6 +1709,14 @@ fn component(app: &Arc<App>, payload: &Value, channel_id: Option<u64>) -> Reply 
             } else {
                 "This reminder was already shown or cancelled."
             }))
+        }
+        ("remind-cancel-list", Some(id)) => {
+            let note = if app.reminders.cancel(id.parse().unwrap_or_default()) {
+                "🗑️ Reminder cancelled."
+            } else {
+                "Already shown or cancelled."
+            };
+            Reply::Update(reminders_view(app, Some(note)))
         }
         ("remind-cancel-pick", _) => {
             let id = data["values"][0].as_str().and_then(|v| v.parse().ok()).unwrap_or_default();
@@ -1279,7 +1807,7 @@ mod tests {
             settings::set_mod(&app, m, true);
         }
         for (guild, chat) in [(Some(5), false), (Some(5), true), (None, true)] {
-            let view = here_view(&app, guild, 9, chat);
+            let view = here_view(&app, guild, 9, chat, 0);
             assert!(view.components.len() <= 5);
             assert!(view.content.chars().count() <= 2000);
             for r in &view.components {
@@ -1287,8 +1815,8 @@ mod tests {
             }
         }
         scopes::set(&app, 5, "Test", "logger", true);
-        assert!(here_view(&app, Some(5), 9, false).content.contains("⛔"));
-        assert!(!here_view(&app, Some(5), 9, true).content.contains("⛔"), "the channel has its own list");
+        assert!(here_view(&app, Some(5), 9, false, 0).content.contains("⛔"));
+        assert!(!here_view(&app, Some(5), 9, true, 0).content.contains("⛔"), "the channel has its own list");
     }
 
     /// Every entry of the right-click menus gets its own answer (not "Unknown
@@ -1363,12 +1891,229 @@ mod tests {
         let view = home(&app, None);
         assert!(view.components.len() <= 5);
         for c in Category::ALL {
-            let view = category_view(&app, c, None);
+            let view = category_view(&app, c, 0, None);
             assert!(view.components.len() <= 5, "{}", c.id());
             assert!(view.content.chars().count() <= 2000, "{}", c.id());
             for r in &view.components {
                 assert!(r["components"].as_array().unwrap().len() <= 5);
             }
+        }
+    }
+
+    /// The rich layout of every panel fits Discord's limits, on every page.
+    #[test]
+    fn rich_panels_fit_discord_limits() {
+        let app = App::for_tests();
+        for m in Mod::all() {
+            settings::set_mod(&app, m, true);
+        }
+        let check = |view: &View, what: &str| {
+            assert!(!view.rich.is_empty(), "{what} has a rich panel");
+            assert!(
+                rich_ui::fits(&view.rich),
+                "{what}: {} components, {} characters",
+                rich_ui::count(&view.rich),
+                rich_ui::text_len(&view.rich)
+            );
+        };
+        check(&home(&app, Some("note")), "home");
+        for c in Category::ALL {
+            for page in 0..Mod::in_category(c).count().div_ceil(PAGE) {
+                check(&category_view(&app, c, page, Some("note")), c.id());
+            }
+        }
+        for (guild, chat) in [(Some(5), false), (Some(5), true), (None, true)] {
+            for page in 0..scopes::SCOPABLE.len().div_ceil(PAGE) {
+                check(&here_view(&app, guild, 9, chat, page), "here");
+            }
+        }
+        check(&welcome_view(), "welcome");
+        check(&online_view(42, "Ann", true), "online alerts");
+        let msg =
+            json!({ "id": "7", "channel_id": "3", "content": "word ".repeat(400), "author": { "username": "x" } });
+        app.reminders.draft(7, Draft::of(&msg, 3, Some(5)));
+        for i in 0..30 {
+            app.reminders.add(7, 2_000_000_000 + i).unwrap();
+        }
+        check(&reminders_view(&app, Some("note")), "reminders");
+    }
+
+    /// Every mod of a category is on one of its pages, and a page past the
+    /// end shows the last one.
+    #[test]
+    fn category_pages_show_every_mod() {
+        let app = App::for_tests();
+        for c in Category::ALL {
+            let mods: Vec<Mod> = Mod::in_category(c).collect();
+            let (count, _) = pages(mods.len(), 0);
+            let shown: String = (0..count)
+                .map(|page| serde_json::to_string(&category_view(&app, c, page, None).rich).unwrap())
+                .collect();
+            for m in &mods {
+                assert_eq!(shown.matches(&format!("cinder:toggle:{}\"", m.id())).count(), 1, "{}", m.id());
+            }
+            let last = serde_json::to_string(&category_view(&app, c, count - 1, None).rich).unwrap();
+            assert_eq!(serde_json::to_string(&category_view(&app, c, 99, None).rich).unwrap(), last);
+        }
+        assert_eq!((page_of(PAGE - 1), page_of(PAGE)), (0, 1));
+        assert_eq!(pages(0, 3), (1, 0));
+        assert!(page_buttons(0, 1, |p| p.to_string()).is_empty());
+    }
+
+    #[test]
+    fn messages_use_the_rich_layout_unless_turned_off() {
+        let app = App::for_tests();
+        let payload =
+            json!({ "data": { "name": "cinder", "type": CHAT_INPUT, "options": [{ "type": 1, "name": "menu" }] } });
+        let view = home(&app, None);
+        let msg = message(&app, &payload, "1", 7, 8, &view);
+        assert_eq!(msg["flags"], EPHEMERAL | rich_ui::IS_COMPONENTS_V2);
+        assert_eq!(msg["content"], "");
+        assert_eq!(msg["embeds"], json!([]));
+        assert_eq!(msg["components"][0]["type"], 17);
+        assert_eq!(msg["components"][0]["id"], 1, "components are numbered");
+        let boxed = message(&app, &payload, "1", 7, 8, &View::text("hello"));
+        assert_eq!(boxed["components"][0]["components"][0]["content"], "hello", "plain answers are boxed too");
+        let huge = View::text("a".repeat(rich_ui::MAX_TEXT + 1));
+        assert_eq!(message(&app, &payload, "1", 7, 8, &huge)["flags"], EPHEMERAL, "too long: classic layout");
+        settings::update(&app, |c| c.general.rich_panels = false);
+        let classic = message(&app, &payload, "1", 7, 8, &view);
+        assert_eq!(classic["flags"], EPHEMERAL);
+        assert!(classic["content"].as_str().unwrap().contains("cinder"));
+        assert_eq!(classic["components"][0]["type"], 1);
+    }
+
+    #[test]
+    fn whats_new_shows_whole_first_sentences() {
+        let rich = "**Rich panels**: cinder's messages use Discord's newer layout, drawn by Discord itself. `/cinder menu` is a box.";
+        assert_eq!(
+            headline(rich, 200),
+            "**Rich panels**: cinder's messages use Discord's newer layout, drawn by Discord itself."
+        );
+        let long = format!("**Name**: {} `/cinder menu` and more words here", "word ".repeat(30));
+        let cut = headline(&long, 160);
+        assert!(cut.ends_with('…') && cut.chars().count() <= 161, "{cut}");
+        assert_eq!(cut.matches('`').count() % 2, 0, "no open code: {cut}");
+        assert_eq!(headline("**Bold that never ends and goes on", 12), "…", "no open bold");
+        assert_eq!(headline("Short.", 200), "Short.");
+    }
+
+    /// Every mod's panel fits Discord's limits on every page, and every
+    /// window to edit an option is one Discord accepts.
+    #[test]
+    fn mod_panels_and_windows_fit_discord_limits() {
+        let app = App::for_tests();
+        let cfg = app.cfg();
+        for m in Mod::all() {
+            for page in 0..m.info().options.len().div_ceil(PAGE).max(1) {
+                let view = mod_view(&app, m, page, Some("note"));
+                assert!(
+                    rich_ui::fits(&view.rich),
+                    "{}: {} components, {} characters",
+                    m.id(),
+                    rich_ui::count(&view.rich),
+                    rich_ui::text_len(&view.rich)
+                );
+                assert!(view.content.chars().count() <= 2000, "{}", m.id());
+            }
+            for (i, o) in m.info().options.iter().enumerate() {
+                if let Reply::Modal { title, components, custom_id } = option_window(m, i, o, &cfg) {
+                    let input = &components[0]["components"][0];
+                    assert!(title.chars().count() <= 45 && custom_id.len() <= 100, "{}", o.path);
+                    assert!(input["label"].as_str().unwrap().chars().count() <= 45, "{}", o.path);
+                    assert!(input["placeholder"].as_str().is_none_or(|p| p.chars().count() <= 100), "{}", o.path);
+                }
+            }
+        }
+    }
+
+    fn click(app: &Arc<App>, custom_id: &str, values: Value) -> View {
+        let payload = json!({ "type": MESSAGE_COMPONENT, "data": { "custom_id": custom_id, "values": values } });
+        match component(app, &payload, Some(7)) {
+            Reply::Update(view) | Reply::Message(view) => view,
+            Reply::Modal { title, .. } => View::text(format!("window: {title}")),
+        }
+    }
+
+    #[test]
+    fn options_change_from_the_mod_panel() {
+        let app = App::for_tests();
+        let find = |pick: fn(&OptKind) -> bool| {
+            Mod::all()
+                .find_map(|m| m.info().options.iter().position(|o| pick(&o.kind)).map(|i| (m, i, &m.info().options[i])))
+                .unwrap()
+        };
+        // A switch.
+        let (m, i, o) = find(|k| matches!(k, OptKind::Bool));
+        let before = settings::get_option(&app.cfg(), o.path).unwrap();
+        click(&app, &format!("cinder:opt:{}:{i}", m.id()), json!(null));
+        assert_ne!(settings::get_option(&app.cfg(), o.path).unwrap(), before);
+        // A choice, only among its choices.
+        let (m, i, o) = find(|k| matches!(k, OptKind::Select { .. }));
+        let OptKind::Select { choices } = o.kind else { unreachable!() };
+        let last = choices.last().unwrap().0;
+        click(&app, &format!("cinder:optsel:{}:{i}", m.id()), json!([last]));
+        assert_eq!(settings::get_option(&app.cfg(), o.path).unwrap(), json!(last));
+        let view = click(&app, &format!("cinder:optsel:{}:{i}", m.id()), json!(["not-a-choice"]));
+        assert!(view.rich[0].to_string().contains("Unknown choice"));
+        assert_eq!(settings::get_option(&app.cfg(), o.path).unwrap(), json!(last));
+        // A number, in a window.
+        let (m, i, o) = find(|k| matches!(k, OptKind::Number { .. }));
+        assert!(click(&app, &format!("cinder:optedit:{}:{i}", m.id()), json!(null)).content.starts_with("window: "));
+        let OptKind::Number { min, max } = o.kind else { unreachable!() };
+        let submit = |text: String| {
+            let payload = json!({ "type": MODAL_SUBMIT, "message_id": "9", "data": {
+                "custom_id": format!("cinder:optset:{}:{i}", m.id()),
+                "components": [{ "type": 1, "components": [{ "type": 4, "custom_id": "value", "value": text }] }],
+            }});
+            match option_submitted(&app, &payload) {
+                Reply::Update(view) => view.rich[0].to_string(),
+                _ => panic!("the panel is updated in place"),
+            }
+        };
+        assert!(submit((max + 1).to_string()).contains("pick a number"));
+        assert!(submit(min.to_string()).contains("saved"));
+        assert_eq!(settings::get_option(&app.cfg(), o.path).unwrap(), json!(min));
+        // The category's menu opens a mod's panel.
+        let view = click(&app, "cinder:options-of", json!([m.id()]));
+        assert!(view.rich[0].to_string().contains(&format!("cinder:modtoggle:{}:", m.id())));
+    }
+
+    #[test]
+    fn secrets_are_not_shown() {
+        assert!(is_secret("music.lastfm_api_key"));
+        assert!(!is_secret("keywords.words"));
+        assert_eq!(option_preview(&json!("abc"), true), "•••••• (set)");
+        assert_eq!(option_preview(&json!(""), true), "(empty)");
+        assert_eq!(option_preview(&json!(["a", "b", "c"]), false), "`a` and 2 more");
+        let key = Mod::all().flat_map(|m| m.info().options.iter()).find(|o| is_secret(o.path)).unwrap();
+        assert_eq!(option_from_window(key, "  "), Ok(None), "empty keeps the key");
+    }
+
+    /// The four entries replaced by someone's panel are no longer listed, the
+    /// others keep their ids, and a Discord that remembers the old entries
+    /// still gets answers.
+    #[test]
+    fn retired_commands_keep_ids_and_answers() {
+        let id_of = |name: &str| commands().iter().find(|c| c["name"] == name).map(|c| c["id"].clone());
+        for name in RETIRED {
+            assert!(id_of(name).is_none(), "{name} is not listed");
+        }
+        assert_eq!(id_of(REMIND_ME), Some(json!((APP_ID + 9).to_string())));
+        assert_eq!(id_of(ABOUT), Some(json!((APP_ID + 11).to_string())));
+        let app = App::for_tests();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        for name in RETIRED {
+            let payload = json!({
+                "type": APPLICATION_COMMAND, "application_id": APP_ID.to_string(), "channel_id": "7", "guild_id": "5",
+                "data": { "type": USER_COMMAND, "name": name, "target_id": "42",
+                          "resolved": { "users": { "42": { "id": "42", "username": "friend" } } } },
+            });
+            let answer = match rt.block_on(respond(&app, &payload)) {
+                Reply::Message(view) | Reply::Update(view) => view.content,
+                Reply::Modal { title, .. } => title,
+            };
+            assert!(!answer.is_empty() && !answer.starts_with("Unknown action"), "{name}: {answer}");
         }
     }
 }

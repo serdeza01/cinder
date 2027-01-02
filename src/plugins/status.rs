@@ -66,15 +66,21 @@ pub fn from_phoenix(app: &App, text: &str) -> Option<String> {
     if v["op"] != 3 || !v["d"].is_object() {
         return None;
     }
-    {
+    let left_dnd = {
         let mut s = app.session.lock().unwrap();
         let st = &mut s.status;
         let d = &v["d"];
+        let was_dnd = st.chosen_status.as_deref() == Some("dnd");
         let auto_idle = d["status"] == "idle" && d["afk"].as_bool() == Some(true);
         if !auto_idle {
             st.chosen_status = d["status"].as_str().map(str::to_string);
         }
         st.base = Some(d.clone());
+        was_dnd && st.chosen_status.as_deref() != Some("dnd")
+    };
+    if left_dnd {
+        // Who came online meanwhile.
+        crate::plugins::online::dnd_ended(app);
     }
     let cfg = app.cfg();
     if !active(&cfg) {

@@ -15,6 +15,7 @@ pub mod outgoing;
 pub mod presence;
 pub mod received;
 pub mod reminders;
+pub mod rich_ui;
 pub mod risky;
 #[cfg(test)]
 mod robustness;
@@ -202,6 +203,9 @@ fn dispatch(app: &Arc<App>, t: &str, v: &mut Value) -> Result<Action> {
             }
             if t == "READY_SUPPLEMENTAL" {
                 online::on_supplemental(app, d);
+            }
+            if t == "GUILD_MEMBER_LIST_UPDATE" || t == "GUILD_MEMBERS_CHUNK" {
+                online::on_member_presences(app, d);
             }
             let changed = presence::decorate_all(app, d) > 0;
             if t == "READY_SUPPLEMENTAL" {

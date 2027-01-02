@@ -49,6 +49,40 @@ pub fn set_mod(app: &App, m: Mod, on: bool) {
     update(app, |cfg| m.set(cfg, on));
 }
 
+/// The value of an option, by its path in the settings
+/// (`message_logger.log_edits`).
+pub fn get_option(cfg: &Config, path: &str) -> Option<serde_json::Value> {
+    let mut value = serde_json::to_value(cfg).ok()?;
+    for key in path.split('.') {
+        value = value.get_mut(key)?.take();
+    }
+    Some(value)
+}
+
+/// Changes an option of a mod by its path: only options of the catalog, and
+/// only with a value of the right type. Returns whether it changed.
+pub fn set_option(app: &App, path: &str, value: serde_json::Value) -> bool {
+    if !Mod::all().any(|m| m.info().options.iter().any(|o| o.path == path)) {
+        return false;
+    }
+    let Ok(mut all) = serde_json::to_value(&*app.cfg()) else { return false };
+    let mut slot = &mut all;
+    for key in path.split('.') {
+        match slot.get_mut(key) {
+            Some(next) => slot = next,
+            None => return false,
+        }
+    }
+    *slot = value;
+    match serde_json::from_value::<Config>(all) {
+        Ok(new) => {
+            replace(app, new);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -63,5 +97,23 @@ mod tests {
         replace(&app, new);
         assert_eq!(app.cfg().proxy.port, port);
         assert!(!app.cfg().silent_typing.enabled);
+    }
+
+    #[test]
+    fn options_change_by_path_with_the_right_type_only() {
+        let app = App::for_tests();
+        assert_eq!(get_option(&app.cfg(), "message_logger.max_history"), Some(serde_json::json!(5)));
+        assert!(set_option(&app, "message_logger.max_history", serde_json::json!(9)));
+        assert_eq!(app.cfg().message_logger.max_history, 9);
+        assert!(!set_option(&app, "message_logger.max_history", serde_json::json!("nine")), "wrong type");
+        assert!(!set_option(&app, "proxy.port", serde_json::json!(1)), "not an option of a mod");
+        assert!(!set_option(&app, "nope.nothing", serde_json::json!(1)));
+        assert_eq!(app.cfg().message_logger.max_history, 9);
+        // Every option of the catalog can be read.
+        for m in Mod::all() {
+            for o in m.info().options {
+                assert!(get_option(&app.cfg(), o.path).is_some(), "{}", o.path);
+            }
+        }
     }
 }

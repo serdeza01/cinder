@@ -50,6 +50,7 @@ pub const HELP: &str = "\
 • Trackers (utm_*, fbclid, si…) are removed from the links you send.
 • `;;name` inserts a saved text (tag), `[18:30]` becomes a timestamp in everyone's time zone.
 • Right-click a message → Apps → cinder → Remind me: cinder brings it back at the time you choose. `/cinder reminders` lists them.
+• Right-click someone → Apps → cinder → About them: what cinder knows about them, your nickname for them, online alerts, reviews.
 • `!cinder mods` lists the mods, `!cinder off typing` / `!cinder on typing` switches one, `!cinder settings` opens every option.
 • `!cinder version` shows cinder's version, `!cinder update` installs a new one (cinder also tells you when one is out).
 -# Easier: type `/cinder menu` for buttons, or right-click a message → Apps → cinder. This message is only visible to you.";

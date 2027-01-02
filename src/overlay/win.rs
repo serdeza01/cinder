@@ -741,7 +741,7 @@ fn draw_button(ui: &mut Ui) {
     }
     let size = rect.width().max(8) as u32;
     let logo_size = size * 3 / 4;
-    let pixels = layout::button_pixels(&crate::tray::ember_rgba(logo_size), logo_size, size, lit);
+    let pixels = layout::button_pixels(&crate::tray::logo_rgba(logo_size).unwrap_or_else(|_| vec![0; (logo_size * logo_size * 4) as usize]), logo_size, size, lit);
     unsafe {
         let screen = GetDC(std::ptr::null_mut());
         let memory = CreateCompatibleDC(screen);
