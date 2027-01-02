@@ -6,6 +6,8 @@ use std::sync::Arc;
 
 use crate::state::App;
 
+#[cfg(all(windows, debug_assertions))]
+mod demo;
 pub mod layout;
 #[cfg(windows)]
 mod win;

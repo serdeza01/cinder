@@ -117,11 +117,13 @@ pub struct OverlayConfig {
     /// A tag on the messages cinder kept a previous version of, or kept
     /// after their deletion: click it for the versions.
     pub history_tags: bool,
+    /// cinder's own DM list over Discord's, with your groups.
+    pub dm_groups: bool,
 }
 
 impl Default for OverlayConfig {
     fn default() -> Self {
-        Self { enabled: true, history_tags: true }
+        Self { enabled: true, history_tags: true, dm_groups: true }
     }
 }
 

@@ -566,6 +566,17 @@ pub fn launch(cfg: &LauncherConfig, port: u16, extra_args: &[&str]) -> Result<()
     Ok(())
 }
 
+/// Opens a `discord://` link in Discord. A second Phoenix hands the link to the
+/// one that runs and exits at once (its own rule); when none runs, it starts
+/// with it, through cinder.
+pub fn open_link(cfg: &LauncherConfig, port: u16, link: &str) -> Result<()> {
+    let exe = locate(cfg)?.exe;
+    let mut cmd = Command::new(&exe);
+    cmd.current_dir(exe.parent().unwrap_or(Path::new(".")));
+    cmd.arg(proxy_flag(port)).args(["--url", "--", link]);
+    spawn_detached(cmd).with_context(|| format!("cannot start {}", exe.display()))
+}
+
 /// Makes sure Phoenix runs through cinder: restarts it if it runs without.
 pub fn ensure_running(app: &App, extra_args: &[&str]) -> Result<()> {
     let cfg = app.cfg();

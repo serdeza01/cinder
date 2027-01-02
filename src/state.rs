@@ -33,6 +33,8 @@ pub struct Session {
     /// Every private channel (DMs and group DMs).
     pub private_channels: HashSet<u64>,
     pub group_dms: HashMap<u64, GroupDm>,
+    /// Private channels that are only message requests (or spam).
+    pub dm_requests: HashSet<u64>,
     /// Display names of known users.
     pub users: HashMap<u64, String>,
     /// Last known presence of each user, as sent by Discord.
@@ -98,6 +100,8 @@ pub struct App {
     pub safe: crate::safe_mode::SafeMode,
     /// Reminders set with "Remind me".
     pub reminders: crate::plugins::reminders::Reminders,
+    /// Your groups of private chats.
+    pub dm_groups: crate::plugins::dm_groups::DmGroups,
     /// When each mod last did something, and the errors caught.
     pub health: crate::health::Health,
 }
@@ -162,6 +166,7 @@ impl App {
             upstream: Mutex::new(None),
             safe: crate::safe_mode::SafeMode::load(&paths_root),
             reminders: crate::plugins::reminders::Reminders::load(&paths_root),
+            dm_groups: crate::plugins::dm_groups::DmGroups::load(&paths_root),
             health: crate::health::Health::load(&paths_root),
         }))
     }

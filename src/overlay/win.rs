@@ -4,9 +4,9 @@
 //!   UI Automation (as a screen reader would): the top bar, the messages on
 //!   screen. UI Automation is never used from the thread that owns windows.
 //! - The window thread shows cinder's windows over Phoenix's: a button in the
-//!   top bar, a tag on the messages cinder kept versions of, and a panel
-//!   (WebView2) with a page served by cinder. They are owned by Phoenix's
-//!   window: they stay just above it, and hide with it.
+//!   top bar, a tag on the messages cinder kept versions of, a panel and the
+//!   DM list with your groups (WebView2, pages served by cinder). They are
+//!   owned by Phoenix's window: they stay just above it, and hide with it.
 //!
 //! Nothing here touches Phoenix itself: its process, memory and drawing stay
 //! as they are.
@@ -25,24 +25,28 @@ use windows_sys::Win32::Graphics::Dwm::{
 };
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW,
-    EndPaint, FillRect, GetDC, InvalidateRect, ReleaseDC, SelectObject, SetBkMode, SetTextColor, AC_SRC_ALPHA,
-    AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, DT_CENTER, DT_SINGLELINE,
-    DT_VCENTER, HFONT, PAINTSTRUCT, TRANSPARENT,
+    EndPaint, FillRect, GetDC, GetPixel, InvalidateRect, ReleaseDC, SelectObject, SetBkMode, SetTextColor,
+    AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, DT_CENTER,
+    DT_SINGLELINE, DT_VCENTER, HFONT, PAINTSTRUCT, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
+use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows_sys::Win32::UI::HiDpi::{
     GetDpiForWindow, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_LBUTTON,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, EnumWindows, GetClassNameW, GetClientRect, GetForegroundWindow,
     GetMessageW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, LoadCursorW, PostMessageW,
     RegisterClassExW, SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    TranslateMessage, UpdateLayeredWindow, GWLP_HWNDPARENT, HWND_MESSAGE, IDC_ARROW, IDC_HAND, MA_NOACTIVATE, MSG,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WA_INACTIVE,
+    TranslateMessage, UpdateLayeredWindow, WindowFromPoint, CHILDID_SELF, EVENT_OBJECT_LOCATIONCHANGE, GWLP_HWNDPARENT,
+    HWND_MESSAGE, IDC_ARROW, IDC_HAND, MA_NOACTIVATE, MSG, OBJID_WINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WA_INACTIVE, WINEVENT_OUTOFCONTEXT,
     WM_ACTIVATE, WM_APP, WM_CLOSE, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WM_TIMER,
     WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
@@ -54,7 +58,7 @@ use crate::state::App;
 /// The mouse left a window (asked with `TrackMouseEvent`).
 const WM_MOUSELEAVE: u32 = 0x02A3;
 /// A new scene from the reading thread.
-const WM_SCENE: u32 = WM_APP + 1;
+pub(super) const WM_SCENE: u32 = WM_APP + 1;
 /// A message from the panel's page: wparam 1 close, 2 settings page, 3 height (lparam, CSS pixels).
 const WM_PAGE: u32 = WM_APP + 2;
 const WM_BUTTON_CLICK: u32 = WM_APP + 3;
@@ -63,6 +67,17 @@ const WM_TAG_CLICK: u32 = WM_APP + 4;
 const WM_PANEL_LOST: u32 = WM_APP + 5;
 /// wparam: 1 the mouse is over the button, 0 it left.
 const WM_BUTTON_HOVER: u32 = WM_APP + 6;
+/// The DM list has to be made or shown.
+const WM_DMS: u32 = WM_APP + 7;
+/// A message from the DM list's page: wparam is one of the `DMS_` codes.
+const WM_DMS_PAGE: u32 = WM_APP + 8;
+/// The page shows the chats: it can be seen.
+const DMS_READY: usize = 1;
+/// The page needs the keyboard (a name to type), or no longer does.
+const DMS_FOCUS: usize = 2;
+const DMS_BLUR: usize = 3;
+/// Discord's own list, until the DMs are left.
+const DMS_NATIVE: usize = 4;
 
 /// The timer that checks whether cinder is quitting.
 const QUIT_TIMER: usize = 1;
@@ -71,24 +86,43 @@ const RETRY_TIMER: usize = 2;
 
 /// What to show, as read from Phoenix.
 #[derive(Debug, Clone, Default, PartialEq)]
-struct Scene {
+pub(super) struct Scene {
     /// Phoenix's window, or 0 when it is not on screen (minimized, closed…).
-    discord: isize,
-    window: Rect,
+    pub discord: isize,
+    pub window: Rect,
     /// Its scale, in percent (100 at 96 DPI).
-    scale: u32,
-    button: Option<Rect>,
-    tags: Vec<Tag>,
+    pub scale: u32,
+    pub button: Option<Rect>,
+    pub tags: Vec<Tag>,
+    /// Where cinder's DM list goes, when Discord shows its own.
+    pub dms: Option<Rect>,
+    /// The colours behind Discord's list, at its top and bottom (0xRRGGBB).
+    pub theme: Option<(u32, u32)>,
+    /// The chat on screen.
+    pub channel: Option<u64>,
+}
+
+impl Scene {
+    /// The scene once Discord's window moved.
+    fn moved(mut self, dx: i32, dy: i32) -> Scene {
+        self.window = self.window.moved(dx, dy);
+        self.button = self.button.map(|r| r.moved(dx, dy));
+        self.dms = self.dms.map(|r| r.moved(dx, dy));
+        for tag in &mut self.tags {
+            tag.rect = tag.rect.moved(dx, dy);
+        }
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
-struct Tag {
+pub(super) struct Tag {
     message: u64,
     rect: Rect,
     text: String,
 }
 
-fn wide(s: &str) -> Vec<u16> {
+pub(super) fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
@@ -102,10 +136,12 @@ pub fn start(app: Arc<App>) {
         std::thread::spawn(move || {
             for scene in rx {
                 info!(
-                    "overlay (dry run): window {:?} scale {}% button {:?} tags {:?}",
+                    "overlay (dry run): window {:?} scale {}% button {:?} dms {:?} theme {:06x?} tags {:?}",
                     scene.window,
                     scene.scale,
                     scene.button,
+                    scene.dms,
+                    scene.theme,
                     scene.tags.iter().map(|t| (t.rect, t.text.clone())).collect::<Vec<_>>()
                 );
             }
@@ -132,8 +168,9 @@ mod read {
     use windows::Win32::System::Variant::VARIANT;
     use windows::Win32::UI::Accessibility::{
         CUIAutomation8, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationCondition, IUIAutomationElement,
-        TreeScope_Children, TreeScope_Descendants, UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId,
-        UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_GroupControlTypeId, UIA_TextControlTypeId,
+        TreeScope_Children, TreeScope_Descendants, TreeScope_Subtree, UIA_AutomationIdPropertyId,
+        UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_GroupControlTypeId,
+        UIA_TextControlTypeId,
     };
 
     use super::super::layout::{self, OnScreen, Rect};
@@ -145,6 +182,8 @@ mod read {
         groups: IUIAutomationCondition,
         texts: IUIAutomationCondition,
         document: IUIAutomationCondition,
+        /// An unknown column was already logged.
+        logged: std::cell::Cell<bool>,
     }
 
     /// What one reading found.
@@ -156,6 +195,10 @@ mod read {
         pub viewport: Option<Rect>,
         /// The messages on screen, with their element (to read their author line).
         pub messages: Vec<(OnScreen, IUIAutomationElement)>,
+        /// The chat or channel they are in.
+        pub channel: Option<u64>,
+        /// Discord's DM list, when it is shown.
+        pub dms: Option<Rect>,
     }
 
     fn rect(r: windows::Win32::Foundation::RECT) -> Rect {
@@ -182,17 +225,19 @@ mod read {
                     document: kind(UIA_DocumentControlTypeId.0)?,
                     cache,
                     uia,
+                    logged: std::cell::Cell::new(false),
                 })
             }
         }
 
         /// Reads Phoenix's window: a few calls, each bringing back only ids,
         /// types and rectangles.
-        pub fn read(&self, hwnd: isize) -> Result<Found> {
+        pub fn read(&self, hwnd: isize, want_dms: bool) -> Result<Found> {
             unsafe {
                 let root = self.uia.ElementFromHandleBuildCache(HWND(hwnd as _), &self.cache)?;
                 let window = rect(root.CachedBoundingRectangle()?);
-                let mut found = Found { window, items: Vec::new(), viewport: None, messages: Vec::new() };
+                let mut found =
+                    Found { window, items: Vec::new(), viewport: None, messages: Vec::new(), channel: None, dms: None };
                 let children = root.FindAllBuildCache(TreeScope_Children, &self.all, &self.cache)?;
                 // The window's buttons, and the area holding everything else
                 // (the largest child).
@@ -211,10 +256,18 @@ mod read {
                 // Phoenix fills its tree a moment after the first question.
                 let Some(pane) = pane else { return Ok(found) };
                 let top = pane.FindAllBuildCache(TreeScope_Children, &self.all, &self.cache)?;
+                let mut areas = Vec::new();
                 for i in 0..top.Length()? {
                     let e = top.GetElement(i)?;
-                    found.items.push((e.CachedControlType()?.0, rect(e.CachedBoundingRectangle()?)));
+                    areas.push((e.CachedControlType()?.0, rect(e.CachedBoundingRectangle()?)));
                 }
+                if want_dms {
+                    if let Some(i) = layout::sidebar(&areas) {
+                        let over: Vec<Rect> = areas.iter().skip(i + 1).map(|(_, r)| *r).collect();
+                        found.dms = self.dm_list(&top.GetElement(i as i32)?, &over);
+                    }
+                }
+                found.items.extend(areas);
                 let Ok(document) = pane.FindFirstBuildCache(TreeScope_Descendants, &self.document, &self.cache) else {
                     return Ok(found);
                 };
@@ -225,7 +278,8 @@ mod read {
                 for i in 0..groups.Length()? {
                     let e = groups.GetElement(i)?;
                     let id = e.CachedAutomationId()?.to_string();
-                    if let Some((_, message)) = layout::chat_message(&id) {
+                    if let Some((channel, message)) = layout::chat_message(&id) {
+                        found.channel = Some(channel);
                         wholes.push((message, rect(e.CachedBoundingRectangle()?), e));
                     } else if let Some(message) = layout::message_id(&id) {
                         contents.insert(message, rect(e.CachedBoundingRectangle()?));
@@ -237,6 +291,29 @@ mod read {
                     }
                 }
                 Ok(found)
+            }
+        }
+
+        /// Where Discord's DM list is in the column beside the servers. `over`:
+        /// what Phoenix draws after that column (a window over everything hides it).
+        fn dm_list(&self, sidebar: &IUIAutomationElement, over: &[Rect]) -> Option<Rect> {
+            unsafe {
+                let all = sidebar.FindAllBuildCache(TreeScope_Subtree, &self.all, &self.cache).ok()?;
+                let items: Vec<(String, i32, Rect)> = (0..all.Length().ok()?)
+                    .filter_map(|i| all.GetElement(i).ok())
+                    .filter_map(|e| {
+                        let id = e.CachedAutomationId().ok()?.to_string();
+                        Some((id, e.CachedControlType().ok()?.0, rect(e.CachedBoundingRectangle().ok()?)))
+                    })
+                    .collect();
+                let spot = layout::dm_list(&items, over);
+                if spot.is_none() && !self.logged.get() {
+                    if let Some(column) = layout::unknown_column(&items) {
+                        self.logged.set(true);
+                        tracing::info!("layer over Discord: DM list not recognized in this column: {column}");
+                    }
+                }
+                spot
             }
         }
 
@@ -349,6 +426,8 @@ fn reading_thread(app: Arc<App>, host: isize, scenes: Sender<Scene>) {
     let mut last_tags: Vec<Tag> = Vec::new();
     let mut times: std::collections::HashMap<(u64, Rect), Option<Rect>> = std::collections::HashMap::new();
     let mut failed = false;
+    let mut theme = Theme::default();
+    let mut mouse = Mouse::default();
     loop {
         if app.quit.load(Ordering::Relaxed) {
             return;
@@ -356,13 +435,14 @@ fn reading_thread(app: Arc<App>, host: isize, scenes: Sender<Scene>) {
         let cfg = app.cfg();
         let mut scene = Scene::default();
         let mut in_front = false;
-        let wanted = cfg.overlay.enabled || cfg.overlay.history_tags;
+        let want_dms = cfg.overlay.dm_groups && !app.safe.is_active();
+        let wanted = cfg.overlay.enabled || cfg.overlay.history_tags || want_dms;
         if let Some(hwnd) = wanted.then(|| find_discord(exe)).flatten() {
             let shown = unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 };
             let front = unsafe { GetForegroundWindow() };
             in_front = front == hwnd || is_ours(front);
             if shown {
-                match reader.read(hwnd as isize) {
+                match reader.read(hwnd as isize, want_dms) {
                     Ok(found) => {
                         failed = false;
                         #[cfg(debug_assertions)]
@@ -381,6 +461,9 @@ fn reading_thread(app: Arc<App>, host: isize, scenes: Sender<Scene>) {
                             scale,
                             button: None,
                             tags: Vec::new(),
+                            dms: found.dms,
+                            theme: found.dms.and_then(|dms| theme.behind(hwnd, dms, scale)),
+                            channel: found.channel.filter(|_| found.dms.is_some()),
                         };
                         if cfg.overlay.enabled {
                             scene.button = layout::button_spot(found.window, &found.items);
@@ -411,7 +494,82 @@ fn reading_thread(app: Arc<App>, host: isize, scenes: Sender<Scene>) {
             }
             unsafe { PostMessageW(host as HWND, WM_SCENE, 0, 0) };
         }
-        std::thread::sleep(Duration::from_millis(if in_front { 120 } else { 400 }));
+        mouse.wait(in_front);
+    }
+}
+
+/// When to read again: several times a second, and right after a click in
+/// Discord (that is when its interface changes).
+#[derive(Default)]
+struct Mouse {
+    down: bool,
+    /// Readings left at a quick pace.
+    quick: u32,
+}
+
+impl Mouse {
+    fn wait(&mut self, in_front: bool) {
+        const STEP: Duration = Duration::from_millis(15);
+        let pause = Duration::from_millis(match (in_front, self.quick) {
+            (false, _) => 400,
+            (true, 0) => 120,
+            (true, _) => 30,
+        });
+        self.quick = self.quick.saturating_sub(1);
+        let started = std::time::Instant::now();
+        while started.elapsed() < pause {
+            std::thread::sleep(STEP);
+            // Only whether the left button is down, while Discord is in front.
+            let down = in_front && unsafe { GetAsyncKeyState(VK_LBUTTON as i32) } < 0;
+            let clicked = self.down && !down;
+            self.down = down;
+            if clicked {
+                self.quick = 8;
+                return;
+            }
+        }
+    }
+}
+
+/// The colours of Discord's theme behind its DM list, read on screen where
+/// cinder's list does not cover it.
+#[derive(Default)]
+struct Theme {
+    at: Option<Rect>,
+    colors: Option<(u32, u32)>,
+    read: Option<std::time::Instant>,
+}
+
+impl Theme {
+    fn behind(&mut self, discord: HWND, dms: Rect, scale: u32) -> Option<(u32, u32)> {
+        let due = self.read.is_none_or(|t| t.elapsed() > Duration::from_secs(2));
+        if self.at != Some(dms) || due {
+            // The margin above the list, and the strip left free on its right.
+            let gap = (scale as i32 / 50).max(1);
+            let top = color_at(discord, dms.left + gap, dms.top - gap);
+            let bottom = color_at(discord, dms.right + gap / 2, dms.bottom - gap);
+            if let (Some(top), Some(bottom)) = (top, bottom) {
+                self.colors = Some((top, bottom));
+                self.at = Some(dms);
+                self.read = Some(std::time::Instant::now());
+            }
+        }
+        self.colors
+    }
+}
+
+/// The colour on screen at a point of Discord's window (0xRRGGBB), or none
+/// when another window is there.
+fn color_at(discord: HWND, x: i32, y: i32) -> Option<u32> {
+    unsafe {
+        if WindowFromPoint(POINT { x, y }) != discord {
+            return None;
+        }
+        let screen = GetDC(std::ptr::null_mut());
+        let color = GetPixel(screen, x, y);
+        ReleaseDC(std::ptr::null_mut(), screen);
+        // CLR_INVALID, else 0x00BBGGRR.
+        (color != 0xffff_ffff).then_some((color & 0xff) << 16 | (color & 0xff00) | (color >> 16) & 0xff)
     }
 }
 
@@ -476,6 +634,20 @@ struct Ui {
     shows: Option<Shows>,
     owner: isize,
     webview: Option<wry::WebView>,
+    /// Told when Discord's window moves.
+    moves: HWINEVENTHOOK,
+    dms: HWND,
+    dms_page: Option<wry::WebView>,
+    /// The page is being made (this runs other window messages).
+    dms_making: bool,
+    /// The page shows the chats.
+    dms_ready: bool,
+    /// Where the list is shown.
+    dms_at: Option<Rect>,
+    /// Discord's own list was asked for, until the DMs are left.
+    dms_native: bool,
+    /// What the page was last told: theme, chat on screen.
+    dms_told: (Option<(u32, u32)>, Option<u64>),
 }
 
 thread_local! {
@@ -524,8 +696,9 @@ fn window_thread(app: Arc<App>) -> anyhow::Result<()> {
     // Tag windows are made when needed, with this class.
     let _tag_class = class("cinder-overlay-tag", tag_proc, true);
     let panel_class = class("cinder-overlay-panel", panel_proc, false);
+    let dms_class = class("cinder-overlay-dms", dms_proc, false);
     let title = wide("cinder");
-    let (host, button, panel) = unsafe {
+    let (host, button, panel, dms) = unsafe {
         let host = CreateWindowExW(
             0,
             host_class.as_ptr(),
@@ -571,17 +744,35 @@ fn window_thread(app: Arc<App>) -> anyhow::Result<()> {
         round_corners(panel, false);
         let border: u32 = 0x003a3a3a;
         DwmSetWindowAttribute(panel, DWMWA_BORDER_COLOR as u32, &border as *const u32 as _, 4);
-        (host, button, panel)
+        let dms = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            dms_class.as_ptr(),
+            title.as_ptr(),
+            WS_POPUP | WS_CLIPCHILDREN,
+            0,
+            0,
+            220,
+            600,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            instance,
+            std::ptr::null(),
+        );
+        (host, button, panel, dms)
     };
-    if host.is_null() || button.is_null() || panel.is_null() {
+    if host.is_null() || button.is_null() || panel.is_null() || dms.is_null() {
         anyhow::bail!("cannot create its windows");
     }
     let (tx, rx) = channel();
     let reading_app = app.clone();
     let host_id = host as isize;
-    std::thread::Builder::new()
-        .name("cinder-overlay-read".into())
-        .spawn(move || reading_thread(reading_app, host_id, tx))?;
+    std::thread::Builder::new().name("cinder-overlay-read".into()).spawn(move || {
+        #[cfg(debug_assertions)]
+        if std::env::var_os("CINDER_OVERLAY_DEMO").is_some() {
+            return super::demo::run(reading_app, host_id, tx);
+        }
+        reading_thread(reading_app, host_id, tx)
+    })?;
     UI.with(|ui| {
         *ui.borrow_mut() = Some(Ui {
             app: app.clone(),
@@ -596,6 +787,14 @@ fn window_thread(app: Arc<App>) -> anyhow::Result<()> {
             shows: None,
             owner: 0,
             webview: None,
+            moves: std::ptr::null_mut(),
+            dms,
+            dms_page: None,
+            dms_making: false,
+            dms_ready: false,
+            dms_at: None,
+            dms_native: false,
+            dms_told: (None, None),
         })
     });
     unsafe { SetTimer(host, QUIT_TIMER, 500, None) };
@@ -686,6 +885,14 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
             }
             0
         }
+        WM_DMS => {
+            make_dms();
+            0
+        }
+        WM_DMS_PAGE => {
+            on_dms_page(wparam);
+            0
+        }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }
@@ -711,10 +918,16 @@ fn with_ui_value<T>(f: impl FnOnce(&Ui) -> T) -> Option<T> {
 
 /// Shows the latest scene from the reading thread.
 fn apply_scene(ui: &mut Ui) {
-    let Some(scene) = ui.scenes.try_iter().last() else { return };
+    let Some(mut scene) = ui.scenes.try_iter().last() else { return };
+    // The window may have moved since it was read.
+    if let Some(now) = window_rect(scene.discord).filter(|now| now.same_size(&scene.window)) {
+        let (dx, dy) = (now.left - scene.window.left, now.top - scene.window.top);
+        scene = scene.moved(dx, dy);
+    }
     if scene.discord != ui.owner {
+        follow_moves(ui, scene.discord);
         // Owned by Phoenix's window: just above it, hidden with it.
-        let mut windows = vec![ui.button, ui.panel];
+        let mut windows = vec![ui.dms, ui.button, ui.panel];
         windows.extend(ui.tags.iter().map(|(h, _)| *h));
         for hwnd in windows {
             unsafe { SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, scene.discord) };
@@ -722,10 +935,238 @@ fn apply_scene(ui: &mut Ui) {
         ui.owner = scene.discord;
     }
     ui.scene = scene;
+    place_dms(ui);
     draw_button(ui);
     place_tags(ui);
     if ui.scene.discord == 0 {
         hide_panel(ui);
+    }
+}
+
+fn window_rect(hwnd: isize) -> Option<Rect> {
+    if hwnd == 0 {
+        return None;
+    }
+    let mut r: RECT = unsafe { std::mem::zeroed() };
+    (unsafe { GetWindowRect(hwnd as HWND, &mut r) } != 0).then_some(Rect {
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
+    })
+}
+
+/// Asks Windows to tell when Discord's window moves, so that cinder's windows
+/// move with it at once instead of at the next reading.
+fn follow_moves(ui: &mut Ui, discord: isize) {
+    unsafe {
+        if !ui.moves.is_null() {
+            UnhookWinEvent(ui.moves);
+            ui.moves = std::ptr::null_mut();
+        }
+        if discord != 0 {
+            let mut pid = 0u32;
+            let thread = GetWindowThreadProcessId(discord as HWND, &mut pid);
+            let event = EVENT_OBJECT_LOCATIONCHANGE;
+            ui.moves =
+                SetWinEventHook(event, event, std::ptr::null_mut(), Some(moved), pid, thread, WINEVENT_OUTOFCONTEXT);
+        }
+    }
+}
+
+unsafe extern "system" fn moved(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    hwnd: HWND,
+    object: i32,
+    child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    if object != OBJID_WINDOW || child != CHILDID_SELF as i32 {
+        return;
+    }
+    with_ui(|ui| {
+        if hwnd as isize != ui.scene.discord {
+            return;
+        }
+        let Some(now) = window_rect(ui.scene.discord).filter(|now| now.same_size(&ui.scene.window)) else { return };
+        let (dx, dy) = (now.left - ui.scene.window.left, now.top - ui.scene.window.top);
+        if (dx, dy) == (0, 0) {
+            return;
+        }
+        ui.scene = std::mem::take(&mut ui.scene).moved(dx, dy);
+        place_dms(ui);
+        draw_button(ui);
+        place_tags(ui);
+        if ui.shows.is_some() {
+            if let Some(panel) = window_rect(ui.panel as isize) {
+                move_to(ui.panel, panel.left + dx, panel.top + dy);
+            }
+        }
+    });
+}
+
+fn move_to(hwnd: HWND, x: i32, y: i32) {
+    unsafe { SetWindowPos(hwnd, std::ptr::null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) };
+}
+
+// ---- The DM list ----
+
+/// Shows cinder's DM list over Discord's, or hides it.
+fn place_dms(ui: &mut Ui) {
+    let spot = ui.scene.dms.filter(|_| ui.scene.discord != 0);
+    if spot.is_none() {
+        ui.dms_native = false;
+    }
+    let Some(rect) = spot.filter(|_| !ui.dms_native) else {
+        if ui.dms_at.take().is_some() {
+            unsafe { ShowWindow(ui.dms, SW_HIDE) };
+            tell_dms(ui, "cinder.visible(false)");
+        }
+        return;
+    };
+    if ui.dms_page.is_none() {
+        if !ui.dms_making {
+            unsafe { PostMessageW(ui.host, WM_DMS, 0, 0) };
+        }
+        return;
+    }
+    // Discord's own list stays until cinder's has the chats.
+    if !ui.dms_ready {
+        return;
+    }
+    let told = (ui.scene.theme, ui.scene.channel);
+    if let Some((top, bottom)) = told.0.filter(|_| told.0 != ui.dms_told.0) {
+        tell_dms(ui, &format!("cinder.theme('#{top:06x}', '#{bottom:06x}')"));
+    }
+    if told.1 != ui.dms_told.1 {
+        tell_dms(ui, &format!("cinder.active('{}')", told.1.map(|c| c.to_string()).unwrap_or_default()));
+    }
+    ui.dms_told = told;
+    if ui.dms_at == Some(rect) {
+        return;
+    }
+    if ui.dms_at.is_none() {
+        tell_dms(ui, "cinder.visible(true)");
+    }
+    let resized = ui.dms_at.is_none_or(|at| !at.same_size(&rect));
+    unsafe {
+        SetWindowPos(
+            ui.dms,
+            std::ptr::null_mut(),
+            rect.left,
+            rect.top,
+            rect.width(),
+            rect.height(),
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        )
+    };
+    if resized {
+        if let Some(page) = &ui.dms_page {
+            let _ = page.set_bounds(bounds(rect.width(), rect.height()));
+        }
+    }
+    ui.dms_at = Some(rect);
+}
+
+fn tell_dms(ui: &Ui, script: &str) {
+    if let Some(page) = ui.dms_page.as_ref().filter(|_| ui.dms_ready) {
+        let _ = page.evaluate_script(script);
+    }
+}
+
+/// Makes the DM list's page (without holding the state: this runs other
+/// window messages).
+fn make_dms() {
+    let Some((hwnd, host, url, dir, rect, theme)) = with_ui_value(|ui| {
+        let rect = ui.scene.dms.filter(|_| ui.dms_page.is_none() && !ui.dms_making)?;
+        let url = format!(
+            "http://127.0.0.1:{}{}overlay-dms?t={}",
+            ui.app.cfg().proxy.port,
+            crate::settings::web::PREFIX,
+            ui.app.control_token
+        );
+        let dir = ui.app.paths.root.join("webview2");
+        Some((ui.dms, ui.host as isize, url, dir, rect, ui.scene.theme))
+    })
+    .flatten() else {
+        return;
+    };
+    with_ui(|ui| ui.dms_making = true);
+    let back = theme.map(|(top, _)| top).unwrap_or(0x121214);
+    // Kept for the life of cinder, like the panel's.
+    let context: &'static mut wry::WebContext = Box::leak(Box::new(wry::WebContext::new(Some(dir))));
+    let built = wry::WebViewBuilder::new_with_web_context(context)
+        .with_url(&url)
+        .with_background_color(((back >> 16) as u8, (back >> 8) as u8, back as u8, 255))
+        .with_bounds(bounds(rect.width(), rect.height()))
+        .with_ipc_handler(move |request| {
+            let code = match request.body().as_str() {
+                "ready" => DMS_READY,
+                "focus" => DMS_FOCUS,
+                "blur" => DMS_BLUR,
+                "native" => DMS_NATIVE,
+                _ => return,
+            };
+            unsafe { PostMessageW(host as HWND, WM_DMS_PAGE, code, 0) };
+        })
+        .build_as_child(&Parent(hwnd as isize));
+    with_ui(|ui| match built {
+        Ok(page) => {
+            ui.dms_making = false;
+            ui.dms_page = Some(page);
+        }
+        // `dms_making` stays: it is not tried again at every reading.
+        Err(e) => warn!("layer over Discord: the DM list cannot open (WebView2): {e}"),
+    });
+}
+
+fn on_dms_page(code: usize) {
+    match code {
+        DMS_READY => {
+            with_ui(|ui| {
+                ui.dms_ready = true;
+                ui.dms_told = (None, None);
+                ui.dms_at = None;
+                place_dms(ui);
+                info!("layer over Discord: DM list shown");
+            });
+        }
+        DMS_FOCUS => {
+            let hwnd = with_ui_value(|ui| ui.dms).unwrap_or(std::ptr::null_mut());
+            unsafe { SetForegroundWindow(hwnd) };
+            with_ui(|ui| {
+                if let Some(page) = &ui.dms_page {
+                    let _ = page.focus();
+                }
+            });
+        }
+        // Only if the keyboard is still cinder's: you may have clicked elsewhere.
+        DMS_BLUR => {
+            let (ours, discord) = with_ui_value(|ui| (ui.dms, ui.scene.discord)).unwrap_or((std::ptr::null_mut(), 0));
+            unsafe {
+                if GetForegroundWindow() == ours && discord != 0 {
+                    SetForegroundWindow(discord as HWND);
+                }
+            }
+        }
+        DMS_NATIVE => {
+            with_ui(|ui| {
+                ui.dms_native = true;
+                place_dms(ui);
+            });
+        }
+        _ => {}
+    }
+}
+
+/// Clicks in the DM list leave the keyboard to Discord (see [`DMS_FOCUS`]).
+unsafe extern "system" fn dms_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
+        WM_CLOSE => 0,
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }
 
@@ -741,7 +1182,12 @@ fn draw_button(ui: &mut Ui) {
     }
     let size = rect.width().max(8) as u32;
     let logo_size = size * 3 / 4;
-    let pixels = layout::button_pixels(&crate::tray::logo_rgba(logo_size).unwrap_or_else(|_| vec![0; (logo_size * logo_size * 4) as usize]), logo_size, size, lit);
+    let pixels = layout::button_pixels(
+        &crate::tray::logo_rgba(logo_size).unwrap_or_else(|_| vec![0; (logo_size * logo_size * 4) as usize]),
+        logo_size,
+        size,
+        lit,
+    );
     unsafe {
         let screen = GetDC(std::ptr::null_mut());
         let memory = CreateCompatibleDC(screen);

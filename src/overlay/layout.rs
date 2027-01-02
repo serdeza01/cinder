@@ -34,6 +34,15 @@ impl Rect {
         self.width() <= 0 || self.height() <= 0
     }
 
+    /// The same rectangle, moved.
+    pub fn moved(&self, dx: i32, dy: i32) -> Rect {
+        Rect { left: self.left + dx, top: self.top + dy, right: self.right + dx, bottom: self.bottom + dy }
+    }
+
+    pub fn same_size(&self, other: &Rect) -> bool {
+        self.width() == other.width() && self.height() == other.height()
+    }
+
     pub fn contains(&self, other: &Rect) -> bool {
         other.left >= self.left && other.right <= self.right && other.top >= self.top && other.bottom <= self.bottom
     }
@@ -41,6 +50,21 @@ impl Rect {
 
 /// UI Automation's control types that matter here.
 pub const BUTTON: i32 = 50000;
+pub const GROUP: i32 = 50026;
+
+/// The column beside the servers (channels, or DMs), among the first-level
+/// groups: the first one right of the left-most (the servers), nearly as high.
+pub fn sidebar(items: &[(i32, Rect)]) -> Option<usize> {
+    let tall = |r: &Rect, as_: &Rect| r.height() * 10 >= as_.height() * 7;
+    let groups = || items.iter().enumerate().filter(|(_, (kind, r))| *kind == GROUP && !r.is_empty());
+    let (_, (_, servers)) = groups().min_by_key(|(_, (_, r))| r.left)?;
+    groups()
+        .filter(|(_, (_, r))| {
+            r.left >= servers.right - 2 && r.left <= servers.right + servers.width() && tall(r, servers)
+        })
+        .min_by_key(|(_, (_, r))| r.left)
+        .map(|(i, _)| i)
+}
 
 /// The message of a `message-content-<id>` element.
 pub fn message_id(automation_id: &str) -> Option<u64> {
@@ -67,6 +91,53 @@ pub fn button_spot(window: Rect, items: &[(i32, Rect)]) -> Option<Rect> {
     let size = first.height();
     let gap = size / 2;
     Some(Rect::new(first.left - gap - size, first.top, size, size))
+}
+
+const LIST: i32 = 50008;
+/// Space left free on the right of cinder's DM list: the edge Discord's column
+/// is resized by, and where its colour is read.
+const EDGE: i32 = 4;
+
+/// Where cinder's DM list goes: over Discord's, from its "Direct Messages"
+/// line (`dm-header`) down to the end of the list. The links above it (Friends,
+/// Nitro…) stay Discord's. `items`: the column's elements (id, control type,
+/// rectangle). `over`: what Phoenix draws after the column.
+///
+/// Nothing unless every mark is there: Discord's list is never covered on a guess.
+pub fn dm_list(items: &[(String, i32, Rect)], over: &[Rect]) -> Option<Rect> {
+    let header = items.iter().find(|(id, _, r)| id == "dm-header" && r.width() > 40).map(|(_, _, r)| *r)?;
+    let list = items
+        .iter()
+        .filter(|(_, kind, r)| *kind == LIST && r.left <= header.left && r.right + EDGE >= header.right)
+        .map(|(_, _, r)| *r)
+        .max_by_key(Rect::height)?;
+    let top = header.top.max(list.top);
+    let spot = Rect { left: list.left, top, right: list.right - EDGE, bottom: list.bottom };
+    if spot.width() < 120 || spot.height() < 120 {
+        return None;
+    }
+    // A window of Discord over its interface (settings, a picture…): hidden.
+    let middle = (spot.left + spot.width() / 2, spot.top + spot.height() / 2);
+    let covered = over
+        .iter()
+        .any(|r| r.left <= middle.0 && middle.0 < r.right && r.top <= middle.1 && middle.1 < r.bottom && r.width() > 2);
+    (!covered).then_some(spot)
+}
+
+/// The column's elements in short, for the log when it is not a server's and
+/// its DM list was not recognized (Discord changed it): ids without their
+/// numbers, types and rectangles, never a name. Nothing for a server's column.
+pub fn unknown_column(items: &[(String, i32, Rect)]) -> Option<String> {
+    let server = |id: &str| id.starts_with("guild-") || id.starts_with("channel-") || id == "sidebar-channel";
+    if items.len() < 8 || items.iter().any(|(id, _, _)| server(id)) {
+        return None;
+    }
+    let origin = items[0].2;
+    let line = |(id, kind, r): &(String, i32, Rect)| {
+        let id: String = id.chars().filter(|c| !c.is_ascii_digit()).collect();
+        format!("{kind}#{id}[{},{} {}x{}]", r.left - origin.left, r.top - origin.top, r.width(), r.height())
+    };
+    Some(items.iter().take(40).map(line).collect::<Vec<_>>().join(" "))
 }
 
 /// A message on screen: where its text is, and where its line starts.
@@ -209,6 +280,61 @@ mod tests {
         ];
         assert_eq!(button_spot(window, &items), Some(Rect::new(1899 - 12 - 24, 12, 24, 24)));
         assert_eq!(button_spot(window, &items[..2]), None, "nothing on the right");
+    }
+
+    /// Phoenix's first-level elements on a server, as read on 2027-01-02.
+    fn areas() -> Vec<(i32, Rect)> {
+        vec![
+            (TEXT, Rect::new(528, 15, 64, 18)),
+            (BUTTON, Rect::new(16, 12, 24, 24)),
+            (BUTTON, Rect::new(899, 12, 24, 24)),
+            (GROUP, Rect::new(8, 40, 72, 1731)),
+            (TEXT, Rect::new(31, 1727, 26, 16)),
+            (GROUP, Rect::new(81, 41, 231, 1839)),
+            (GROUP, Rect::new(312, 41, 776, 1839)),
+        ]
+    }
+
+    #[test]
+    fn the_column_beside_the_servers_is_found() {
+        assert_eq!(sidebar(&areas()), Some(5));
+        // Without it (the column is hidden), the conversation is not taken for it.
+        let mut hidden = areas();
+        hidden.remove(5);
+        assert_eq!(sidebar(&hidden), None);
+        assert_eq!(sidebar(&[]), None);
+    }
+
+    #[test]
+    fn the_dm_list_covers_discords_from_its_title_down() {
+        let item = |id: &str, kind: i32, r: Rect| (id.to_string(), kind, r);
+        let mut items = vec![
+            item("", LIST, Rect::new(80, 90, 231, 1677)),
+            item("dm-friends-link", BUTTON, Rect::new(88, 98, 215, 40)),
+            item("dm-header", GROUP, Rect::new(88, 200, 215, 40)),
+        ];
+        let spot = Rect { left: 80, top: 200, right: 307, bottom: 1767 };
+        let chat = Rect::new(312, 41, 776, 1839);
+        assert_eq!(dm_list(&items, &[chat]), Some(spot));
+        // Discord's settings cover the window: nothing is drawn over them.
+        assert_eq!(dm_list(&items, &[chat, Rect::new(8, 40, 1080, 1840)]), None);
+        // Scrolled: the links went up, the list follows, never above its place.
+        items[2].2 = Rect::new(88, 60, 215, 40);
+        assert_eq!(dm_list(&items, &[chat]).map(|r| r.top), Some(90));
+        // On a server: no title, nothing.
+        items.remove(2);
+        assert_eq!(dm_list(&items, &[chat]), None);
+    }
+
+    #[test]
+    fn a_column_that_changed_is_described_without_names_or_ids() {
+        let item = |id: &str| (id.to_string(), BUTTON, Rect::new(80, 90, 20, 10));
+        let mut items: Vec<_> = (0..8).map(|i| item(&format!("dm-row-12345678{i}"))).collect();
+        let text = unknown_column(&items).unwrap();
+        assert!(text.starts_with("50000#dm-row-[0,0 20x10] "), "{text}");
+        assert!(!text.contains("1234"));
+        items.push(item("sidebar-channel"));
+        assert_eq!(unknown_column(&items), None, "a server's column");
     }
 
     #[test]
