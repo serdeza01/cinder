@@ -321,15 +321,31 @@ pub enum Act {
     Profile,
     Read,
     Close,
+    /// Discord's friends page (no chat).
+    Friends,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ActOn {
     pub act: Act,
+    #[serde(default)]
     pub channel: String,
 }
 
+/// Opens a link in Discord, without holding up the other calls.
+async fn go(app: &Arc<App>, link: String) -> Result<()> {
+    let app = app.clone();
+    tokio::task::spawn_blocking(move || {
+        let cfg = app.cfg();
+        launcher::open_link(&cfg.launcher, cfg.proxy.port, &link)
+    })
+    .await?
+}
+
 pub async fn act(app: &Arc<App>, what: &ActOn) -> Result<()> {
+    if what.act == Act::Friends {
+        return go(app, "discord://-/channels/@me".into()).await;
+    }
     let channel: u64 = what.channel.parse().context("not a chat")?;
     let (known, recipient, last) = {
         let s = app.session.lock().unwrap();
@@ -342,24 +358,15 @@ pub async fn act(app: &Arc<App>, what: &ActOn) -> Result<()> {
     if !known {
         bail!("this chat is no longer open");
     }
-    let go = |link: String| {
-        let app = app.clone();
-        async move {
-            tokio::task::spawn_blocking(move || {
-                let cfg = app.cfg();
-                launcher::open_link(&cfg.launcher, cfg.proxy.port, &link)
-            })
-            .await?
-        }
-    };
     match what.act {
+        Act::Friends => {}
         Act::Open => {
-            go(format!("discord://-/channels/@me/{channel}")).await?;
+            go(app, format!("discord://-/channels/@me/{channel}")).await?;
             app.health.acted("dm-groups");
         }
         Act::Profile => {
             let user = recipient.context("only people have a profile")?;
-            go(format!("discord://-/users/{user}")).await?;
+            go(app, format!("discord://-/users/{user}")).await?;
         }
         Act::Read => {
             let Some(last) = last else { return Ok(()) };

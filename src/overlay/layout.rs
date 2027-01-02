@@ -94,42 +94,66 @@ pub fn button_spot(window: Rect, items: &[(i32, Rect)]) -> Option<Rect> {
 }
 
 const LIST: i32 = 50008;
-/// Space left free on the right of cinder's DM list: the edge Discord's column
-/// is resized by, and where its colour is read.
-const EDGE: i32 = 4;
+const TEXT: i32 = 50020;
+/// The search at the top of the column: it is only there with the DMs.
+const FIND: &str = "find-conversation";
 
 /// Where cinder's DM list goes: over Discord's, from its "Direct Messages"
-/// line (`dm-header`) down to the end of the list. The links above it (Friends,
-/// Nitro…) stay Discord's. `items`: the column's elements (id, control type,
-/// rectangle). `over`: what Phoenix draws after the column.
+/// line down. The links above it (Friends, Nitro…) stay Discord's. `items`: the
+/// column's elements (id, control type, rectangle), the outer ones first.
+/// `over`: what Phoenix draws after the column. `scale` in percent.
 ///
 /// Nothing unless every mark is there: Discord's list is never covered on a guess.
-pub fn dm_list(items: &[(String, i32, Rect)], over: &[Rect]) -> Option<Rect> {
-    let header = items.iter().find(|(id, _, r)| id == "dm-header" && r.width() > 40).map(|(_, _, r)| *r)?;
-    let list = items
-        .iter()
-        .filter(|(_, kind, r)| *kind == LIST && r.left <= header.left && r.right + EDGE >= header.right)
-        .map(|(_, _, r)| *r)
-        .max_by_key(Rect::height)?;
-    let top = header.top.max(list.top);
-    let spot = Rect { left: list.left, top, right: list.right - EDGE, bottom: list.bottom };
-    if spot.width() < 120 || spot.height() < 120 {
+pub fn dm_list(items: &[(String, i32, Rect)], over: &[Rect], scale: u32) -> Option<Rect> {
+    let px = |n: i32| n * scale as i32 / 100;
+    if !items.iter().any(|(id, _, _)| id == FIND) {
         return None;
     }
-    // A window of Discord over its interface (settings, a picture…): hidden.
+    let list = items.iter().filter(|(_, kind, _)| *kind == LIST).map(|(_, _, r)| *r).max_by_key(Rect::height)?;
+    // The title is the only text as wide as the list. Without it, the list is
+    // scrolled past it.
+    let title = title(items, list).map_or(list.top, |r| r.top - px(12));
+    // Left free on the right: where the colour is read, and the column's edge.
+    let mut spot = Rect { left: list.left, top: title.max(list.top), right: list.right - px(6), bottom: list.bottom };
     let middle = (spot.left + spot.width() / 2, spot.top + spot.height() / 2);
-    let covered = over
-        .iter()
-        .any(|r| r.left <= middle.0 && middle.0 < r.right && r.top <= middle.1 && middle.1 < r.bottom && r.width() > 2);
-    (!covered).then_some(spot)
+    for r in over.iter().filter(|r| r.left < middle.0 && r.right > middle.0) {
+        if r.top > middle.1 {
+            // Your own panel, over the end of the list.
+            spot.bottom = spot.bottom.min(r.top);
+        } else if r.bottom > middle.1 {
+            // Discord's settings, a picture…: nothing is drawn over them.
+            return None;
+        }
+    }
+    (spot.width() >= px(120) && spot.height() >= px(120)).then_some(spot)
 }
 
-/// The column's elements in short, for the log when it is not a server's and
-/// its DM list was not recognized (Discord changed it): ids without their
+/// The "Direct Messages" line of Discord's list.
+fn title(items: &[(String, i32, Rect)], list: Rect) -> Option<Rect> {
+    items.iter().filter(|(_, kind, r)| *kind == TEXT && r.width() * 10 >= list.width() * 8).map(|(_, _, r)| *r).next()
+}
+
+/// The button that starts a new chat, among the column's elements: the last
+/// one of the title's line.
+pub fn new_chat_button(items: &[(String, i32, Rect)]) -> Option<usize> {
+    let list = items.iter().filter(|(_, kind, _)| *kind == LIST).map(|(_, _, r)| *r).max_by_key(Rect::height)?;
+    let title = title(items, list)?;
+    let middle = title.top + title.height() / 2;
+    items
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, kind, r))| *kind == BUTTON && r.top <= middle && r.bottom > middle && r.left > title.left)
+        .max_by_key(|(_, (_, _, r))| r.left)
+        .map(|(i, _)| i)
+}
+
+/// The column's elements in short, for the log when it is neither a server's
+/// nor the DMs' (or when Discord changed them): ids without their
 /// numbers, types and rectangles, never a name. Nothing for a server's column.
 pub fn unknown_column(items: &[(String, i32, Rect)]) -> Option<String> {
-    let server = |id: &str| id.starts_with("guild-") || id.starts_with("channel-") || id == "sidebar-channel";
-    if items.len() < 8 || items.iter().any(|(id, _, _)| server(id)) {
+    let known =
+        |id: &str| id.starts_with("guild-") || id.starts_with("channel-") || id == "sidebar-channel" || id == FIND;
+    if items.len() < 8 || items.iter().any(|(id, _, _)| known(id)) {
         return None;
     }
     let origin = items[0].2;
@@ -252,9 +276,6 @@ fn inside_rounded(x: f32, y: f32, size: f32, radius: f32) -> bool {
 mod tests {
     use super::*;
 
-    /// UI Automation's text control type.
-    const TEXT: i32 = 50020;
-
     #[test]
     fn reads_phoenix_ids() {
         assert_eq!(message_id("message-content-1580287585161584721"), Some(1580287585161584721));
@@ -305,25 +326,46 @@ mod tests {
         assert_eq!(sidebar(&[]), None);
     }
 
+    /// Phoenix's DM column, as read on 2027-01-02 (the chats: two of many).
+    fn dm_column() -> Vec<(String, i32, Rect)> {
+        const LINK: i32 = 50005;
+        let item = |id: &str, kind: i32, r: Rect| (id.to_string(), kind, r);
+        vec![
+            item("", GROUP, Rect::new(81, 41, 231, 1839)),
+            item("find-conversation", BUTTON, Rect::new(89, 49, 215, 32)),
+            item("", LIST, Rect::new(81, 90, 231, 1681)),
+            item("", LINK, Rect::new(89, 99, 215, 38)),
+            item("", LINK, Rect::new(89, 259, 215, 38)),
+            item("", TEXT, Rect::new(81, 323, 223, 24)),
+            item("", TEXT, Rect::new(97, 324, 143, 18)),
+            item("", BUTTON, Rect::new(248, 321, 24, 24)),
+            item("", BUTTON, Rect::new(276, 321, 24, 24)),
+            item("", LINK, Rect::new(89, 348, 215, 42)),
+            item("", TEXT, Rect::new(141, 458, 58, 16)),
+        ]
+    }
+
     #[test]
     fn the_dm_list_covers_discords_from_its_title_down() {
-        let item = |id: &str, kind: i32, r: Rect| (id.to_string(), kind, r);
-        let mut items = vec![
-            item("", LIST, Rect::new(80, 90, 231, 1677)),
-            item("dm-friends-link", BUTTON, Rect::new(88, 98, 215, 40)),
-            item("dm-header", GROUP, Rect::new(88, 200, 215, 40)),
-        ];
-        let spot = Rect { left: 80, top: 200, right: 307, bottom: 1767 };
-        let chat = Rect::new(312, 41, 776, 1839);
-        assert_eq!(dm_list(&items, &[chat]), Some(spot));
-        // Discord's settings cover the window: nothing is drawn over them.
-        assert_eq!(dm_list(&items, &[chat, Rect::new(8, 40, 1080, 1840)]), None);
-        // Scrolled: the links went up, the list follows, never above its place.
-        items[2].2 = Rect::new(88, 60, 215, 40);
-        assert_eq!(dm_list(&items, &[chat]).map(|r| r.top), Some(90));
-        // On a server: no title, nothing.
-        items.remove(2);
-        assert_eq!(dm_list(&items, &[chat]), None);
+        let mut items = dm_column();
+        let panel = Rect::new(16, 1755, 288, 117);
+        let edge = Rect::new(308, 40, 4, 1840);
+        let page = Rect::new(312, 41, 776, 1839);
+        let over = [panel, edge, page];
+        let spot = Rect { left: 81, top: 311, right: 306, bottom: 1755 };
+        assert_eq!(dm_list(&items, &over, 100), Some(spot), "down to your own panel");
+        assert_eq!(new_chat_button(&items), Some(8));
+        // Discord's settings cover the window.
+        assert_eq!(dm_list(&items, &[panel, edge, page, Rect::new(8, 40, 1080, 1840)], 100), None);
+        // Scrolled: the links go up, the list follows, never above its place.
+        items[5].2 = items[5].2.moved(0, -230);
+        assert_eq!(dm_list(&items, &over, 100).map(|r| r.top), Some(90));
+        items.remove(5);
+        assert_eq!(dm_list(&items, &over, 100).map(|r| r.top), Some(90), "the title is out of sight");
+        assert_eq!(new_chat_button(&items), None);
+        // On a server: no search, nothing.
+        items.remove(1);
+        assert_eq!(dm_list(&items, &over, 100), None);
     }
 
     #[test]

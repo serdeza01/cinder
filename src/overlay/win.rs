@@ -13,7 +13,7 @@
 
 use std::cell::RefCell;
 use std::num::NonZeroIsize;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::Duration;
@@ -46,9 +46,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     RegisterClassExW, SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
     TranslateMessage, UpdateLayeredWindow, WindowFromPoint, CHILDID_SELF, EVENT_OBJECT_LOCATIONCHANGE, GWLP_HWNDPARENT,
     HWND_MESSAGE, IDC_ARROW, IDC_HAND, MA_NOACTIVATE, MSG, OBJID_WINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WA_INACTIVE, WINEVENT_OUTOFCONTEXT,
-    WM_ACTIVATE, WM_APP, WM_CLOSE, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WM_TIMER,
-    WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WA_INACTIVE, WHEEL_DELTA,
+    WINEVENT_OUTOFCONTEXT, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_PAINT, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_POPUP,
 };
 
 use super::layout::{self, Rect};
@@ -78,6 +79,13 @@ const DMS_FOCUS: usize = 2;
 const DMS_BLUR: usize = 3;
 /// Discord's own list, until the DMs are left.
 const DMS_NATIVE: usize = 4;
+/// Discord's own "new message".
+const DMS_NEW_CHAT: usize = 5;
+/// Scrolled up past the top: Discord's own links (Friends…) come back.
+const DMS_UP: usize = 6;
+
+/// Asks the reading thread to press Discord's "new message" button.
+static NEW_CHAT: AtomicBool = AtomicBool::new(false);
 
 /// The timer that checks whether cinder is quitting.
 const QUIT_TIMER: usize = 1;
@@ -168,9 +176,9 @@ mod read {
     use windows::Win32::System::Variant::VARIANT;
     use windows::Win32::UI::Accessibility::{
         CUIAutomation8, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationCondition, IUIAutomationElement,
-        TreeScope_Children, TreeScope_Descendants, TreeScope_Subtree, UIA_AutomationIdPropertyId,
-        UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_GroupControlTypeId,
-        UIA_TextControlTypeId,
+        IUIAutomationInvokePattern, TreeScope_Children, TreeScope_Descendants, TreeScope_Subtree,
+        UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId,
+        UIA_DocumentControlTypeId, UIA_GroupControlTypeId, UIA_InvokePatternId, UIA_TextControlTypeId,
     };
 
     use super::super::layout::{self, OnScreen, Rect};
@@ -232,7 +240,7 @@ mod read {
 
         /// Reads Phoenix's window: a few calls, each bringing back only ids,
         /// types and rectangles.
-        pub fn read(&self, hwnd: isize, want_dms: bool) -> Result<Found> {
+        pub fn read(&self, hwnd: isize, want_dms: bool, scale: u32, new_chat: &mut bool) -> Result<Found> {
             unsafe {
                 let root = self.uia.ElementFromHandleBuildCache(HWND(hwnd as _), &self.cache)?;
                 let window = rect(root.CachedBoundingRectangle()?);
@@ -264,7 +272,7 @@ mod read {
                 if want_dms {
                     if let Some(i) = layout::sidebar(&areas) {
                         let over: Vec<Rect> = areas.iter().skip(i + 1).map(|(_, r)| *r).collect();
-                        found.dms = self.dm_list(&top.GetElement(i as i32)?, &over);
+                        found.dms = self.dm_list(&top.GetElement(i as i32)?, &over, scale, new_chat);
                     }
                 }
                 found.items.extend(areas);
@@ -296,21 +304,42 @@ mod read {
 
         /// Where Discord's DM list is in the column beside the servers. `over`:
         /// what Phoenix draws after that column (a window over everything hides it).
-        fn dm_list(&self, sidebar: &IUIAutomationElement, over: &[Rect]) -> Option<Rect> {
+        /// With `new_chat`, Discord's own "new message" button (under cinder's
+        /// list) is pressed too.
+        fn dm_list(
+            &self,
+            sidebar: &IUIAutomationElement,
+            over: &[Rect],
+            scale: u32,
+            new_chat: &mut bool,
+        ) -> Option<Rect> {
             unsafe {
                 let all = sidebar.FindAllBuildCache(TreeScope_Subtree, &self.all, &self.cache).ok()?;
-                let items: Vec<(String, i32, Rect)> = (0..all.Length().ok()?)
-                    .filter_map(|i| all.GetElement(i).ok())
-                    .filter_map(|e| {
-                        let id = e.CachedAutomationId().ok()?.to_string();
-                        Some((id, e.CachedControlType().ok()?.0, rect(e.CachedBoundingRectangle().ok()?)))
-                    })
-                    .collect();
-                let spot = layout::dm_list(&items, over);
+                let mut elements = Vec::new();
+                let mut items: Vec<(String, i32, Rect)> = Vec::new();
+                for i in 0..all.Length().ok()? {
+                    let Ok(e) = all.GetElement(i) else { continue };
+                    let (Ok(id), Ok(kind), Ok(r)) =
+                        (e.CachedAutomationId(), e.CachedControlType(), e.CachedBoundingRectangle())
+                    else {
+                        continue;
+                    };
+                    items.push((id.to_string(), kind.0, rect(r)));
+                    elements.push(e);
+                }
+                let spot = layout::dm_list(&items, over, scale);
                 if spot.is_none() && !self.logged.get() {
                     if let Some(column) = layout::unknown_column(&items) {
                         self.logged.set(true);
-                        tracing::info!("layer over Discord: DM list not recognized in this column: {column}");
+                        tracing::info!("layer over Discord: no DM list known in this column: {column}");
+                    }
+                }
+                if spot.is_some() && std::mem::take(new_chat) {
+                    let pressed = layout::new_chat_button(&items).map(|i| {
+                        elements[i].GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)?.Invoke()
+                    });
+                    if !matches!(pressed, Some(Ok(()))) {
+                        tracing::warn!("layer over Discord: Discord's new message button was not found");
                     }
                 }
                 spot
@@ -442,19 +471,23 @@ fn reading_thread(app: Arc<App>, host: isize, scenes: Sender<Scene>) {
             let front = unsafe { GetForegroundWindow() };
             in_front = front == hwnd || is_ours(front);
             if shown {
-                match reader.read(hwnd as isize, want_dms) {
+                let scale = unsafe { GetDpiForWindow(hwnd) }.max(96) * 100 / 96;
+                let mut new_chat = NEW_CHAT.swap(false, Ordering::Relaxed);
+                #[cfg(debug_assertions)]
+                let started = std::time::Instant::now();
+                match reader.read(hwnd as isize, want_dms, scale, &mut new_chat) {
                     Ok(found) => {
                         failed = false;
                         #[cfg(debug_assertions)]
                         if std::env::var_os("CINDER_OVERLAY_DRY").is_some() {
                             info!(
-                                "overlay (dry run): read {} top elements, {} messages, viewport {:?}",
+                                "overlay (dry run): read in {} ms: {} top elements, {} messages, viewport {:?}",
+                                started.elapsed().as_millis(),
                                 found.items.len(),
                                 found.messages.len(),
                                 found.viewport
                             );
                         }
-                        let scale = unsafe { GetDpiForWindow(hwnd) }.max(96) * 100 / 96;
                         scene = Scene {
                             discord: hwnd as isize,
                             window: found.window,
@@ -487,6 +520,7 @@ fn reading_thread(app: Arc<App>, host: isize, scenes: Sender<Scene>) {
         if times.len() > 500 {
             times.clear();
         }
+        mouse.still = if scene == sent { mouse.still.saturating_add(1) } else { 0 };
         if scene != sent {
             sent = scene.clone();
             if scenes.send(scene).is_err() {
@@ -498,13 +532,15 @@ fn reading_thread(app: Arc<App>, host: isize, scenes: Sender<Scene>) {
     }
 }
 
-/// When to read again: several times a second, and right after a click in
-/// Discord (that is when its interface changes).
+/// When to read again: several times a second (less when nothing moves), and
+/// right after a click in Discord (that is when its interface changes).
 #[derive(Default)]
 struct Mouse {
     down: bool,
     /// Readings left at a quick pace.
     quick: u32,
+    /// Readings in a row that changed nothing.
+    still: u32,
 }
 
 impl Mouse {
@@ -512,9 +548,16 @@ impl Mouse {
         const STEP: Duration = Duration::from_millis(15);
         let pause = Duration::from_millis(match (in_front, self.quick) {
             (false, _) => 400,
+            (true, 0) if self.still > 15 => 250,
             (true, 0) => 120,
             (true, _) => 30,
         });
+        // Debug builds: the pace of a Discord in front, to measure its cost.
+        #[cfg(debug_assertions)]
+        let pause = match std::env::var_os("CINDER_OVERLAY_PACE") {
+            Some(ms) => Duration::from_millis(ms.to_str().and_then(|ms| ms.parse().ok()).unwrap_or(250)),
+            None => pause,
+        };
         self.quick = self.quick.saturating_sub(1);
         let started = std::time::Instant::now();
         while started.elapsed() < pause {
@@ -547,7 +590,7 @@ impl Theme {
             // The margin above the list, and the strip left free on its right.
             let gap = (scale as i32 / 50).max(1);
             let top = color_at(discord, dms.left + gap, dms.top - gap);
-            let bottom = color_at(discord, dms.right + gap / 2, dms.bottom - gap);
+            let bottom = color_at(discord, dms.right + gap / 2, dms.bottom - 2 * gap);
             if let (Some(top), Some(bottom)) = (top, bottom) {
                 self.colors = Some((top, bottom));
                 self.at = Some(dms);
@@ -1107,6 +1150,8 @@ fn make_dms() {
                 "focus" => DMS_FOCUS,
                 "blur" => DMS_BLUR,
                 "native" => DMS_NATIVE,
+                "new-chat" => DMS_NEW_CHAT,
+                "up" => DMS_UP,
                 _ => return,
             };
             unsafe { PostMessageW(host as HWND, WM_DMS_PAGE, code, 0) };
@@ -1156,6 +1201,15 @@ fn on_dms_page(code: usize) {
                 ui.dms_native = true;
                 place_dms(ui);
             });
+        }
+        DMS_NEW_CHAT => NEW_CHAT.store(true, Ordering::Relaxed),
+        // Discord's list is under cinder's: it gets the wheel's turn instead.
+        DMS_UP => {
+            let Some((discord, at)) = with_ui_value(|ui| (ui.scene.discord, ui.dms_at)) else { return };
+            let Some(at) = at.filter(|_| discord != 0) else { return };
+            let (x, y) = (at.left + at.width() / 2, at.top + at.height() / 2);
+            let point = (y as u16 as isize) << 16 | x as u16 as isize;
+            unsafe { PostMessageW(discord as HWND, WM_MOUSEWHEEL, (WHEEL_DELTA as usize) << 16, point) };
         }
         _ => {}
     }

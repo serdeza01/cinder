@@ -28,7 +28,8 @@
   :focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
   svg { display: block; fill: currentColor; }
 
-  header { display: flex; align-items: center; gap: 2px; height: 40px; padding: 12px 6px 0 16px; flex: none; color: var(--muted); }
+  /* Same place as Discord's own title, which is under it. */
+  header { display: flex; align-items: center; gap: 2px; height: 36px; padding: 8px 4px 0 16px; flex: none; color: var(--muted); }
   header h1 { flex: 1; margin: 0; font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   header button { width: 24px; height: 24px; border-radius: 6px; display: grid; place-items: center; }
   header button:hover, header button.on { color: var(--strong); background: var(--hover); }
@@ -40,12 +41,13 @@
   }
   input[type=text]:focus { border-color: var(--blue); }
 
-  #list { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 4px 0 12px 8px; scrollbar-gutter: stable; }
-  #list::-webkit-scrollbar { width: 8px; }
+  #list { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 0 0 12px 8px; scrollbar-gutter: stable; }
+  #list::-webkit-scrollbar { width: 6px; }
   #list::-webkit-scrollbar-thumb { background: transparent; border: 2px solid transparent; background-clip: padding-box; border-radius: 4px; }
   #list:hover::-webkit-scrollbar-thumb { background-color: rgb(151 151 159 / .4); }
 
-  .group { margin-top: 8px; border-radius: 8px; }
+  .group + .group { margin-top: 8px; }
+  .group { border-radius: 8px; }
   .head { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 6px 0 4px; border-radius: 6px; color: var(--muted); font-size: 14px; }
   .head:hover { color: var(--text); background: var(--hover); }
   .head .arrow { width: 12px; height: 12px; flex: none; transition: transform .12s; }
@@ -332,6 +334,9 @@ list.addEventListener("keydown", (e) => {
   if ((e.key === "Enter" || e.key === " ") && !e.target.closest("input, button")) { e.preventDefault(); pressed(e.target, e); }
 });
 
+// At the top, the wheel goes to Discord's list: its links (Friends, Nitro…) come back if they were scrolled away.
+list.addEventListener("wheel", (e) => { if (e.deltaY < 0 && list.scrollTop <= 0) post("up"); }, { passive: true });
+
 // ---- Menus ----
 
 let menuGone = null;
@@ -431,6 +436,9 @@ $("more").onclick = (e) => {
   openMenu(e.clientX, 44,
     view.groups.length ? item(folded ? "Unfold every group" : "Fold every group", async () => { for (const g of view.groups) if (g.collapsed === folded) await edit({ op: "collapse", group: g.id, on: !folded }); }) : null,
     view.groups.length ? rule() : null,
+    item("New message…", () => post("new-chat")),
+    item("Friends", () => api("POST", "api/dms/act", { act: "friends" }).catch(complain)),
+    rule(),
     item("Show Discord's own list", () => post("native")),
     el("div", { class: "label" }, "Until you leave your DMs."));
 };
