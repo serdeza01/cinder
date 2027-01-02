@@ -36,7 +36,7 @@ pub fn platform_icons(client_status: &Value) -> String {
 }
 
 /// Icons to show for a presence (empty when offline).
-fn presence_icons(p: &Value) -> String {
+pub fn presence_icons(p: &Value) -> String {
     match p["status"].as_str().unwrap_or("offline") {
         "offline" | "invisible" => String::new(),
         _ => platform_icons(&p["client_status"]),

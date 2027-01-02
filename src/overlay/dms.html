@@ -1,0 +1,570 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
+<title>cinder: direct messages</title>
+<style>
+  /* Discord's colours. The layer replaces --top and --bottom with the ones of the theme in use. */
+  :root {
+    --top: #121214; --bottom: #121214; --text: #dfe0e2; --name: #94959c; --strong: #fbfbfb; --muted: #81828a;
+    --hover: rgb(151 151 159 / .1); --selected: rgb(151 151 159 / .2); --line: rgb(151 151 159 / .18);
+    --menu: #28282d; --menu-line: #3e3e44; --ember: #f26b3a; --red: #da3e44; --blue: #5865f2;
+    --online: #40a258; --idle: #cc954c; --dnd: #d83a41; --offline: #82838b; color-scheme: dark;
+  }
+  :root.light {
+    --text: #2f3035; --name: #5d5e66; --strong: #0b0b0d; --muted: #6b6c74;
+    --hover: rgb(80 80 90 / .09); --selected: rgb(80 80 90 / .17); --line: rgb(80 80 90 / .16);
+    --menu: #ffffff; --menu-line: #d9d9de; color-scheme: light;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; overflow: hidden; }
+  body {
+    display: flex; flex-direction: column; background: linear-gradient(var(--top), var(--bottom)); color: var(--text);
+    font: 500 16px/20px "gg sans", "Noto Sans", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    user-select: none; cursor: default;
+  }
+  button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+  :focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+  svg { display: block; fill: currentColor; }
+
+  /* Same place as Discord's own title, which is under it. */
+  header { display: flex; align-items: center; gap: 2px; height: 36px; padding: 8px 4px 0 16px; flex: none; color: var(--muted); }
+  header h1 { flex: 1; margin: 0; font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  header button { width: 24px; height: 24px; border-radius: 6px; display: grid; place-items: center; }
+  header button:hover, header button.on { color: var(--strong); background: var(--hover); }
+  #search { display: none; margin: 6px 8px 2px; }
+  #search.open { display: block; }
+  input[type=text] {
+    width: 100%; font: inherit; font-size: 14px; color: var(--strong); background: var(--hover); border: 1px solid var(--line);
+    border-radius: 6px; padding: 5px 8px; outline: none; user-select: text;
+  }
+  input[type=text]:focus { border-color: var(--blue); }
+
+  #list { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 0 0 12px 8px; scrollbar-gutter: stable; }
+  #list::-webkit-scrollbar { width: 6px; }
+  #list::-webkit-scrollbar-thumb { background: transparent; border: 2px solid transparent; background-clip: padding-box; border-radius: 4px; }
+  #list:hover::-webkit-scrollbar-thumb { background-color: rgb(151 151 159 / .4); }
+
+  .group + .group { margin-top: 8px; }
+  .group { border-radius: 8px; }
+  .head { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 6px 0 4px; border-radius: 6px; color: var(--muted); font-size: 14px; }
+  .head:hover { color: var(--text); background: var(--hover); }
+  .head .arrow { width: 12px; height: 12px; flex: none; transition: transform .12s; }
+  .group.folded .head .arrow { transform: rotate(-90deg); }
+  .head .title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left; }
+  .head .count { font-size: 12px; opacity: .8; }
+  .head.tinted .title { color: var(--tint); }
+  .head.tinted .arrow { color: var(--tint); }
+  .head .more { width: 20px; height: 20px; border-radius: 4px; display: none; place-items: center; }
+  .head:hover .more { display: grid; }
+  .head:hover .count { display: none; }
+  .head .more:hover { color: var(--strong); background: var(--selected); }
+  .hint { color: var(--muted); font-size: 13px; line-height: 17px; padding: 4px 8px 6px 22px; }
+
+  .chat {
+    position: relative; display: flex; align-items: center; gap: 12px; height: 42px; margin: 1px 0; padding: 0 8px; border-radius: 8px;
+    color: var(--name); cursor: pointer; content-visibility: auto; contain-intrinsic-size: auto 42px;
+  }
+  .chat:hover { background: var(--hover); color: var(--text); }
+  .chat.active { background: var(--selected); color: var(--strong); }
+  .chat.unread .name { color: var(--strong); font-weight: 600; }
+  .face { position: relative; width: 32px; height: 32px; flex: none; }
+  .face img { width: 32px; height: 32px; border-radius: 50%; display: block; background: var(--hover); pointer-events: none; }
+  .face.presence img { -webkit-mask: radial-gradient(circle 8px at 27px 27px, transparent 7.5px, #000 8px); }
+  .face.two img { position: absolute; width: 22px; height: 22px; }
+  .face.two img:first-child { top: 0; left: 0; -webkit-mask: radial-gradient(circle at 21px 21px, transparent 12.5px, #000 13px); }
+  .face.two img:last-child { right: 0; bottom: 0; }
+  .dot { position: absolute; right: 0; bottom: 0; width: 10px; height: 10px; border-radius: 50%; background: var(--offline); }
+  .dot.online { background: var(--online); }
+  .dot.idle { background: radial-gradient(circle 4px at 3px 3px, transparent 3.5px, var(--idle) 4px); }
+  .dot.dnd { background: linear-gradient(transparent 4px, var(--top) 4px 6px, transparent 6px) center / 6px 10px no-repeat, var(--dnd); }
+  .dot.offline { background: radial-gradient(circle, transparent 2px, var(--offline) 2.5px); }
+  .dot.typing { width: 24px; right: -4px; border-radius: 5px; background: var(--online); display: flex; align-items: center; justify-content: center; gap: 2px; }
+  .dot.typing i { width: 4px; height: 4px; border-radius: 50%; background: #fff; animation: typing 1.2s infinite; }
+  .dot.typing i:nth-child(2) { animation-delay: .2s; } .dot.typing i:nth-child(3) { animation-delay: .4s; }
+  @keyframes typing { 0%, 60%, 100% { opacity: .35; } 30% { opacity: 1; } }
+  @media (prefers-reduced-motion: reduce) { .dot.typing i { animation: none; } .head .arrow { transition: none; } }
+  .who { flex: 1; min-width: 0; }
+  .name, .line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .line { font-size: 12px; line-height: 15px; font-weight: 400; opacity: .9; }
+  .line:empty { display: none; }
+  .devices { font-size: 12px; }
+  .tag { font-size: 10px; font-weight: 600; background: var(--blue); color: #fff; border-radius: 4px; padding: 0 4px; margin-left: 5px; vertical-align: 1px; }
+  .badge { min-width: 16px; height: 16px; border-radius: 8px; padding: 0 5px; background: var(--red); color: #fff; font-size: 12px; line-height: 16px; font-weight: 700; text-align: center; flex: none; }
+  .badge:empty { display: none; }
+  .close { width: 16px; height: 16px; flex: none; display: none; color: var(--muted); }
+  .close:hover { color: var(--strong); }
+  .chat:hover .close { display: block; }
+  .chat:hover .badge:not(:empty) + .close { display: none; }
+
+  /* Dragging */
+  body.dragging, body.dragging * { cursor: grabbing !important; }
+  .lifted { opacity: .35; }
+  #ghost { position: fixed; z-index: 30; left: 0; top: 0; pointer-events: none; max-width: 190px; padding: 6px 10px; border-radius: 8px; background: var(--menu); border: 1px solid var(--menu-line); color: var(--strong); font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; box-shadow: 0 6px 16px rgb(0 0 0 / .35); }
+  #mark { position: fixed; z-index: 20; height: 2px; border-radius: 1px; background: var(--ember); pointer-events: none; }
+  .group.target { background: rgb(242 107 58 / .12); }
+
+  /* Menus */
+  #menu { position: fixed; z-index: 40; width: 200px; max-height: calc(100% - 12px); overflow-y: auto; padding: 6px; border-radius: 8px; background: var(--menu); border: 1px solid var(--menu-line); box-shadow: 0 8px 20px rgb(0 0 0 / .4); font-size: 14px; }
+  #menu button { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 30px; padding: 4px 8px; border-radius: 4px; text-align: left; }
+  #menu button:hover, #menu button:focus-visible { background: var(--hover); color: var(--strong); }
+  #menu button.danger { color: var(--red); } #menu button.danger:hover { background: var(--red); color: #fff; }
+  #menu .text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #menu hr { border: 0; border-top: 1px solid var(--menu-line); margin: 4px 6px; }
+  #menu .label { padding: 4px 8px 2px; color: var(--muted); font-size: 12px; }
+  #menu .swatches { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 8px 6px; }
+  #menu .swatches button { width: 22px; height: 22px; min-height: 0; padding: 0; border-radius: 50%; border: 2px solid transparent; }
+  #menu .swatches button.on { border-color: var(--strong); }
+  #menu .pip { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); flex: none; }
+  #menu form { padding: 2px 2px 4px; }
+  #toast { position: fixed; z-index: 50; left: 8px; right: 12px; bottom: 8px; padding: 8px 10px; border-radius: 8px; background: var(--menu); border: 1px solid var(--red); font-size: 13px; line-height: 17px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Direct Messages</h1>
+  <button id="find" title="Find a chat" aria-label="Find a chat"><svg width="16" height="16" viewBox="0 0 24 24"><path d="M10 2a8 8 0 1 0 4.9 14.3l5.4 5.4 1.4-1.4-5.4-5.4A8 8 0 0 0 10 2Zm0 2a6 6 0 1 1 0 12 6 6 0 0 1 0-12Z"/></svg></button>
+  <button id="add" title="New group" aria-label="New group"><svg width="16" height="16" viewBox="0 0 24 24"><path d="M13 3h-2v8H3v2h8v8h2v-8h8v-2h-8V3Z"/></svg></button>
+  <button id="more" title="More" aria-label="More"><svg width="16" height="16" viewBox="0 0 24 24"><path d="M4 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm8 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm8 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4Z"/></svg></button>
+</header>
+<div id="search"><input type="text" id="query" placeholder="Find a chat" aria-label="Find a chat" spellcheck="false"></div>
+<div id="list"></div>
+<div id="menu" role="menu" hidden></div>
+<div id="mark" hidden></div>
+<div id="ghost" hidden></div>
+<div id="toast" role="alert" hidden></div>
+<script>
+"use strict";
+const params = new URLSearchParams(location.search);
+if (params.get("t")) sessionStorage.setItem("cinder-token", params.get("t"));
+const TOKEN = sessionStorage.getItem("cinder-token") || "";
+history.replaceState(null, "", location.pathname);
+const $ = (id) => document.getElementById(id);
+const list = $("list"), menu = $("menu"), mark = $("mark"), ghost = $("ghost");
+const post = (m) => window.ipc && window.ipc.postMessage(m);
+// Names come from other people: they are only ever added as text.
+function el(tag, attrs, ...children) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (k === "class") e.className = v;
+    else if (v !== null && v !== undefined) e.setAttribute(k, v);
+  }
+  e.append(...children.filter((c) => c !== null));
+  return e;
+}
+function icon(path, size = 12, box = 24) {
+  const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  s.setAttribute("viewBox", `0 0 ${box} ${box}`); s.setAttribute("width", size); s.setAttribute("height", size);
+  const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  p.setAttribute("d", path); s.append(p);
+  return s;
+}
+const ARROW = "M5.3 9.3a1 1 0 0 1 1.4 0l5.3 5.3 5.3-5.3a1 1 0 1 1 1.4 1.4l-6 6a1 1 0 0 1-1.4 0l-6-6a1 1 0 0 1 0-1.4Z";
+const CROSS = "M17.3 18.7a1 1 0 0 0 1.4-1.4L13.42 12l5.3-5.3a1 1 0 0 0-1.42-1.4L12 10.58l-5.3-5.3a1 1 0 0 0-1.4 1.42L10.58 12l-5.3 5.3a1 1 0 1 0 1.42 1.4L12 13.42l5.3 5.3Z";
+const DOTS = "M4 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm8 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm8 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4Z";
+const COLORS = ["#f26b3a", "#f0b232", "#40a258", "#3ba9c9", "#5865f2", "#a877f0", "#eb5fa5", "#da3e44"];
+
+async function api(method, path, body) {
+  const res = await fetch("/__cinder/" + path, {
+    method, headers: { "x-cinder-token": TOKEN, "content-type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+let toastTimer = 0;
+function complain(e) {
+  $("toast").textContent = e.message || String(e);
+  $("toast").hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { $("toast").hidden = true; }, 5000);
+}
+const edit = (change) => api("POST", "api/dm-groups", change).then(show).catch(complain);
+const act = (what, channel) => api("POST", "api/dms/act", { act: what, channel }).catch(complain);
+
+// ---- What is shown ----
+
+let view = { groups: [], chats: [], ready: false }, chats = new Map(), version = "", waiting = null, active = "", query = "";
+const rows = new Map(), sections = new Map();
+let restFolded = localStorage.getItem("cinder-rest-folded") === "1";
+/** A menu, a name being typed or a drag: the list must not move under it. */
+const busy = () => drag !== null || !menu.hidden || document.querySelector(".head input") !== null;
+
+function show(v) {
+  if (busy()) { waiting = v; return; }
+  waiting = null; view = v; version = v.version;
+  chats = new Map(v.chats.map((c) => [c.id, c]));
+  render();
+}
+function settle() { if (!busy()) { if (waiting) show(waiting); else render(); } }
+
+function text(node, value) { if (node.textContent !== value) node.textContent = value; }
+
+function row(c) {
+  let r = rows.get(c.id);
+  if (!r) {
+    const face = el("div", { class: "face" }), name = el("span"), tag = el("span", { class: "tag" }, "APP"), devices = el("span", { class: "devices" });
+    const line = el("div", { class: "line" }), badge = el("span", { class: "badge" });
+    const close = el("button", { class: "close", title: "Close DM", "aria-label": "Close DM", tabindex: -1 }, icon(CROSS, 16));
+    const e = el("div", { class: "chat", role: "button", tabindex: 0 }, face,
+      el("div", { class: "who" }, el("div", { class: "name" }, name, tag, devices), line), badge, close);
+    e.dataset.chat = c.id;
+    r = { e, face, name, tag, devices, line, badge, close, pictures: "", dot: "" };
+    rows.set(c.id, r);
+  }
+  text(r.name, c.name);
+  text(r.devices, c.devices ? " " + c.devices : "");
+  text(r.line, c.kind === "group" ? `${c.members} Member${c.members === 1 ? "" : "s"}` : (c.doing || ""));
+  text(r.badge, c.unread ? (c.unread > 99 ? "99+" : String(c.unread)) : "");
+  r.tag.hidden = !c.bot;
+  r.close.hidden = c.kind === "group";
+  r.e.classList.toggle("unread", c.unread > 0);
+  r.e.classList.toggle("active", c.id === active);
+  r.e.title = c.name;
+  const dot = c.typing ? "typing" : c.kind === "dm" ? (["online", "idle", "dnd"].includes(c.status) ? c.status : "offline") : "";
+  const pictures = c.pictures.join("|");
+  if (r.pictures !== pictures || r.dot !== dot) {
+    if (r.pictures !== pictures) {
+      r.face.querySelectorAll("img").forEach((i) => i.remove());
+      r.face.prepend(...c.pictures.map((src) => {
+        const i = el("img", { src, alt: "", loading: "lazy", draggable: "false" });
+        i.onerror = () => { i.onerror = null; i.src = "https://cdn.discordapp.com/embed/avatars/0.png"; };
+        return i;
+      }));
+    }
+    r.face.querySelectorAll(".dot").forEach((d) => d.remove());
+    if (dot) r.face.append(dot === "typing" ? el("span", { class: "dot typing" }, el("i"), el("i"), el("i")) : el("span", { class: "dot " + dot }));
+    r.face.className = "face" + (c.pictures.length > 1 ? " two" : dot && dot !== "typing" ? " presence" : "");
+    r.pictures = pictures; r.dot = dot;
+  }
+  return r.e;
+}
+
+/** Puts `wanted` in `parent` in this order, moving only what has to. */
+function arrange(parent, wanted) {
+  const keep = new Set(wanted);
+  for (const child of [...parent.children]) if (!keep.has(child)) child.remove();
+  wanted.forEach((e, i) => { if (parent.children[i] !== e) parent.insertBefore(e, parent.children[i] || null); });
+}
+
+function section(key, title, color, folded, all) {
+  let s = sections.get(key);
+  if (!s) {
+    const arrow = icon(ARROW), name = el("span", { class: "title" }), count = el("span", { class: "count" }), badge = el("span", { class: "badge" });
+    arrow.classList.add("arrow");
+    const more = el("button", { class: "more", title: "Group options", "aria-label": "Group options", tabindex: -1 }, icon(DOTS, 14));
+    const head = el("div", { class: "head", role: "button", tabindex: 0 }, arrow, name, badge, count, more);
+    const e = el("div", { class: "group" }, head);
+    e.dataset.group = key;
+    s = { e, head, name, count, badge, more };
+    sections.set(key, s);
+  }
+  s.name.replaceChildren(title);
+  text(s.count, String(all.length));
+  s.more.hidden = key === "rest";
+  const unread = folded ? all.reduce((n, c) => n + c.unread, 0) : 0;
+  text(s.badge, unread ? (unread > 99 ? "99+" : String(unread)) : "");
+  s.e.classList.toggle("folded", folded);
+  s.head.classList.toggle("tinted", !!color);
+  s.head.style.setProperty("--tint", color || "");
+  s.head.setAttribute("aria-expanded", String(!folded));
+  return s;
+}
+
+function render() {
+  const matches = (c) => !query || c.name.toLowerCase().includes(query);
+  const grouped = new Set(view.groups.flatMap((g) => g.channels)), out = [], used = new Set();
+  const add = (key, title, color, folded, all, hint) => {
+    const found = all.filter(matches);
+    if (query && !found.length) return;
+    // Folded, a group still shows what needs you: unread chats, and the open one.
+    const shown = query ? found : folded ? all.filter((c) => c.unread || c.id === active) : all;
+    const s = section(key, title, color, folded && !query, all);
+    used.add(key);
+    const body = shown.map(row);
+    if (!all.length && !folded && hint) body.push(s.hint || (s.hint = el("div", { class: "hint" }, hint)));
+    arrange(s.e, [s.head, ...body]);
+    out.push(s.e);
+  };
+  for (const g of view.groups) add(String(g.id), g.name, g.color, g.collapsed, g.channels.map((c) => chats.get(c)).filter(Boolean), "Drag chats here, or right-click one.");
+  const rest = view.chats.filter((c) => !grouped.has(c.id));
+  if (view.groups.length) add("rest", "Other chats", null, restFolded, rest, "");
+  else { const s = section("rest", "", null, false, rest); arrange(s.e, rest.filter(matches).map(row)); used.add("rest"); out.push(s.e); }
+  if (!view.chats.length) out.push(el("div", { class: "hint" }, view.ready ? "No open chat." : "Loading your chats…"));
+  else if (query && !out.some((e) => e.querySelector(".chat"))) out.push(el("div", { class: "hint" }, "No chat by that name."));
+  arrange(list, out);
+  for (const key of [...sections.keys()]) if (!used.has(key) && !view.groups.some((g) => String(g.id) === key)) sections.delete(key);
+  for (const id of [...rows.keys()]) if (!chats.has(id)) rows.delete(id);
+}
+
+// ---- Clicks ----
+
+function open(id) {
+  active = id;
+  render();
+  act("open", id);
+}
+const groupOf = (id) => view.groups.find((g) => g.channels.includes(id));
+function fold(key) {
+  if (key === "rest") { restFolded = !restFolded; localStorage.setItem("cinder-rest-folded", restFolded ? "1" : "0"); render(); return; }
+  const g = view.groups.find((g) => String(g.id) === key);
+  if (!g) return;
+  g.collapsed = !g.collapsed;
+  render();
+  edit({ op: "collapse", group: g.id, on: g.collapsed });
+}
+function pressed(target, e) {
+  const chat = target.closest(".chat"), head = target.closest(".head");
+  if (target.closest("input")) return;
+  if (chat && target.closest(".close")) act("close", chat.dataset.chat);
+  else if (chat) open(chat.dataset.chat);
+  else if (head && target.closest(".more")) groupMenu(head.parentElement.dataset.group, e.clientX, e.clientY);
+  else if (head && !query) fold(head.parentElement.dataset.group);
+}
+list.addEventListener("contextmenu", (e) => {
+  const chat = e.target.closest(".chat"), head = e.target.closest(".head");
+  if (chat) chatMenu(chat.dataset.chat, e.clientX, e.clientY);
+  else if (head && head.parentElement.dataset.group !== "rest") groupMenu(head.parentElement.dataset.group, e.clientX, e.clientY);
+});
+addEventListener("contextmenu", (e) => { if (!e.target.closest("input")) e.preventDefault(); });
+list.addEventListener("keydown", (e) => {
+  if ((e.key === "Enter" || e.key === " ") && !e.target.closest("input, button")) { e.preventDefault(); pressed(e.target, e); }
+});
+
+// At the top, the wheel goes to Discord's list: its links (Friends, Nitro…) come back if they were scrolled away.
+list.addEventListener("wheel", (e) => { if (e.deltaY < 0 && list.scrollTop <= 0) post("up"); }, { passive: true });
+
+// ---- Menus ----
+
+let menuGone = null;
+function openMenu(x, y, ...items) {
+  closeMenu();
+  menu.replaceChildren(...items.filter(Boolean));
+  menu.hidden = false;
+  menu.style.left = Math.max(6, Math.min(x, innerWidth - menu.offsetWidth - 6)) + "px";
+  menu.style.top = Math.max(6, Math.min(y, innerHeight - menu.offsetHeight - 6)) + "px";
+}
+function closeMenu() {
+  if (menu.hidden) return;
+  menu.hidden = true;
+  menu.replaceChildren();
+  if (menuGone) { menuGone(); menuGone = null; }
+  settle();
+}
+const item = (label, run, options = {}) => {
+  const pip = options.pip === undefined ? null : el("span", { class: "pip" });
+  if (pip && options.pip) pip.style.background = options.pip;
+  return el("button", { role: "menuitem", class: options.danger ? "danger" : "", onclick: () => { if (!options.stay) closeMenu(); run(); } }, pip, el("span", { class: "text" }, label));
+};
+const rule = () => el("hr");
+addEventListener("pointerdown", (e) => { if (!menu.hidden && !menu.contains(e.target)) { closeMenu(); e.stopPropagation(); } }, true);
+addEventListener("keydown", (e) => { if (e.key === "Escape") { if (drag) dropDrag(false); else if (!menu.hidden) closeMenu(); else if (query || $("search").classList.contains("open")) find(false); } });
+addEventListener("blur", closeMenu);
+// Without the keyboard, the page is not told of clicks in Discord: a menu left behind closes by itself.
+let away = 0;
+document.documentElement.addEventListener("mouseleave", () => { away = setTimeout(() => { if (!menu.querySelector("input")) closeMenu(); }, 900); });
+document.documentElement.addEventListener("mouseenter", () => clearTimeout(away));
+
+/** Asks for a name in the menu: cinder's window takes the keyboard meanwhile. */
+function askName(x, y, label, value, done) {
+  const input = el("input", { type: "text", maxlength: 40, placeholder: "Group name", "aria-label": label });
+  input.value = value;
+  const form = el("form", { onsubmit: (e) => { e.preventDefault(); const name = input.value.trim(); if (!name) return; closeMenu(); done(name); } },
+    el("div", { class: "label" }, label), input);
+  openMenu(x, y, form);
+  menuGone = () => post("blur");
+  post("focus");
+  input.focus(); input.select();
+}
+function chatMenu(id, x, y) {
+  const c = chats.get(id), mine = groupOf(id);
+  if (!c) return;
+  const others = view.groups.filter((g) => g !== mine);
+  openMenu(x, y,
+    c.unread ? item("Mark as read", () => act("read", id)) : null,
+    c.kind === "dm" ? item("Profile", () => act("profile", id)) : null,
+    c.unread || c.kind === "dm" ? rule() : null,
+    others.length ? el("div", { class: "label" }, "Move to") : null,
+    ...others.map((g) => item(g.name, () => edit({ op: "place", channel: id, group: g.id }), { pip: g.color || "" })),
+    item("New group…", () => askName(x, y, `New group with ${c.name}`, "", (name) => edit({ op: "create", name, channel: id })), { stay: true }),
+    mine ? item(`Remove from ${mine.name}`, () => edit({ op: "place", channel: id })) : null,
+    rule(),
+    c.kind === "dm" ? item("Close DM", () => act("close", id), { danger: true }) : null,
+    item("Copy channel ID", () => navigator.clipboard.writeText(id).catch(complain)));
+}
+function groupMenu(key, x, y) {
+  const i = view.groups.findIndex((g) => String(g.id) === key), g = view.groups[i];
+  if (!g) return;
+  const unread = g.channels.map((c) => chats.get(c)).filter((c) => c && c.unread);
+  const swatch = (color) => {
+    const b = el("button", { class: (g.color || "") === color ? "on" : "", title: color || "No colour", "aria-label": color || "No colour",
+      onclick: () => { closeMenu(); edit({ op: "color", group: g.id, color: color || null }); } });
+    b.style.background = color || "var(--muted)";
+    return b;
+  };
+  openMenu(x, y,
+    unread.length ? item("Mark all as read", () => unread.forEach((c) => act("read", c.id))) : null,
+    item("Rename…", () => askName(x, y, "Rename the group", g.name, (name) => edit({ op: "rename", group: g.id, name })), { stay: true }),
+    i > 0 ? item("Move up", () => edit({ op: "move", group: g.id, index: i - 1 })) : null,
+    i < view.groups.length - 1 ? item("Move down", () => edit({ op: "move", group: g.id, index: i + 1 })) : null,
+    el("div", { class: "label" }, "Colour"),
+    el("div", { class: "swatches" }, ...["", ...COLORS].map(swatch)),
+    rule(),
+    item("Delete the group", () => edit({ op: "delete", group: g.id }), { danger: true }),
+    el("div", { class: "label" }, "Its chats go back to the others."));
+}
+
+// ---- The bar ----
+
+function find(on) {
+  $("search").classList.toggle("open", on);
+  $("find").classList.toggle("on", on);
+  if (on) { post("focus"); $("query").focus(); } else { $("query").value = ""; query = ""; render(); post("blur"); }
+}
+$("find").onclick = () => find(!$("search").classList.contains("open"));
+$("query").oninput = () => { query = $("query").value.trim().toLowerCase(); render(); };
+$("query").onkeydown = (e) => {
+  const first = list.querySelector(".chat");
+  if (e.key === "Enter" && first) { const id = first.dataset.chat; find(false); open(id); }
+};
+$("add").onclick = (e) => askName(e.clientX, 44, "New group", "", (name) => edit({ op: "create", name }));
+$("more").onclick = (e) => {
+  const folded = view.groups.length && view.groups.every((g) => g.collapsed);
+  openMenu(e.clientX, 44,
+    view.groups.length ? item(folded ? "Unfold every group" : "Fold every group", async () => { for (const g of view.groups) if (g.collapsed === folded) await edit({ op: "collapse", group: g.id, on: !folded }); }) : null,
+    view.groups.length ? rule() : null,
+    item("New message…", () => post("new-chat")),
+    item("Friends", () => api("POST", "api/dms/act", { act: "friends" }).catch(complain)),
+    rule(),
+    item("Show Discord's own list", () => post("native")),
+    el("div", { class: "label" }, "Until you leave your DMs."));
+};
+
+// ---- Dragging: chats between and inside groups, groups among themselves ----
+
+let drag = null, press = null;
+list.addEventListener("pointerdown", (e) => {
+  if (e.button !== 0 || !menu.hidden || e.target.closest("input")) return;
+  press = { x: e.clientX, y: e.clientY, target: e.target, id: e.pointerId };
+});
+addEventListener("pointermove", (e) => {
+  if (press && !drag && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 5) startDrag();
+  if (drag) moveDrag(e.clientX, e.clientY);
+});
+addEventListener("pointerup", (e) => {
+  if (drag) dropDrag(true);
+  else if (press && e.button === 0 && e.target.closest && e.target.closest(".chat, .head") === press.target.closest(".chat, .head")) pressed(press.target, e);
+  press = null;
+});
+addEventListener("pointercancel", () => { press = null; if (drag) dropDrag(false); });
+
+function startDrag() {
+  const chat = press.target.closest(".chat"), head = press.target.closest(".head");
+  if (query || !(chat || head) || press.target.closest("button")) { press = null; return; }
+  const key = head && head.parentElement.dataset.group;
+  if (key === "rest" || (chat && !view.groups.length)) { press = null; return; }
+  drag = chat ? { chat: chat.dataset.chat, e: chat } : { group: Number(key), e: head.parentElement };
+  drag.e.classList.add("lifted");
+  ghost.textContent = chat ? chats.get(drag.chat).name : view.groups.find((g) => g.id === drag.group).name;
+  ghost.hidden = false;
+  document.body.classList.add("dragging");
+  list.setPointerCapture(press.id);
+  drag.scroll = setInterval(() => {
+    const box = list.getBoundingClientRect(), y = drag.y;
+    if (y < box.top + 30) list.scrollTop -= 10; else if (y > box.bottom - 30) list.scrollTop += 10; else return;
+    moveDrag(drag.x, drag.y);
+  }, 16);
+}
+function moveDrag(x, y) {
+  Object.assign(drag, { x, y, to: null });
+  ghost.style.transform = `translate(${Math.min(x + 10, innerWidth - ghost.offsetWidth - 4)}px, ${y + 6}px)`;
+  document.querySelectorAll(".target").forEach((t) => t.classList.remove("target"));
+  mark.hidden = true;
+  const line = (at, box) => { mark.hidden = false; mark.style.left = box.left + "px"; mark.style.width = box.width + "px"; mark.style.top = at - 1 + "px"; };
+  const all = [...list.querySelectorAll(".group")];
+  const over = all.find((g) => { const b = g.getBoundingClientRect(); return y >= b.top - 4 && y < b.bottom + 4; }) || (all.length && y > all[all.length - 1].getBoundingClientRect().bottom ? all[all.length - 1] : null);
+  if (!over) return;
+  const box = over.getBoundingClientRect(), key = over.dataset.group;
+  if (drag.group !== undefined) {
+    // Among the groups only: "Other chats" stays last.
+    const keys = view.groups.map((g) => g.id);
+    let at = key === "rest" ? keys.length : keys.indexOf(Number(key)) + (y > box.top + box.height / 2 ? 1 : 0);
+    line(key === "rest" ? box.top : y > box.top + box.height / 2 ? box.bottom + 4 : box.top - 4, box);
+    const from = keys.indexOf(drag.group);
+    drag.to = { index: at > from ? at - 1 : at };
+    return;
+  }
+  over.classList.add("target");
+  if (key === "rest") { drag.to = { group: null }; return; }
+  const group = view.groups.find((g) => String(g.id) === key), others = group.channels.filter((c) => c !== drag.chat);
+  const shown = [...over.querySelectorAll(".chat")].filter((c) => c.dataset.chat !== drag.chat);
+  const next = group.collapsed ? null : shown.find((c) => { const b = c.getBoundingClientRect(); return y < b.top + b.height / 2; });
+  drag.to = { group: group.id, index: next ? others.indexOf(next.dataset.chat) : others.length };
+  if (group.collapsed) return;
+  const last = shown[shown.length - 1];
+  line(next ? next.getBoundingClientRect().top : (last || over.querySelector(".head")).getBoundingClientRect().bottom, box);
+}
+function dropDrag(done) {
+  const d = drag;
+  drag = null;
+  clearInterval(d.scroll);
+  d.e.classList.remove("lifted");
+  document.body.classList.remove("dragging");
+  document.querySelectorAll(".target").forEach((t) => t.classList.remove("target"));
+  ghost.hidden = mark.hidden = true;
+  if (!done || !d.to) { settle(); return; }
+  waiting = null;
+  if (d.chat) {
+    // Shown at once; cinder's answer confirms it.
+    for (const g of view.groups) g.channels = g.channels.filter((c) => c !== d.chat);
+    const to = view.groups.find((g) => g.id === d.to.group);
+    if (to) to.channels.splice(d.to.index, 0, d.chat);
+    render();
+    edit({ op: "place", channel: d.chat, group: d.to.group, index: d.to.index });
+  } else {
+    const from = view.groups.findIndex((g) => g.id === d.group), [g] = view.groups.splice(from, 1);
+    view.groups.splice(d.to.index, 0, g);
+    render();
+    edit({ op: "move", group: d.group, index: d.to.index });
+  }
+}
+
+// ---- What the layer says ----
+
+/** `told`: the layer knows the chats are there (it shows the list from then on). */
+let shown = true, wake = null, told = false;
+function light(color) {
+  const [r, g, b] = color.match(/[0-9a-f]{2}/gi).map((h) => parseInt(h, 16));
+  return 0.299 * r + 0.587 * g + 0.114 * b > 140;
+}
+window.cinder = {
+  /** The chat open in Discord ("" when unknown or when it is not a chat). */
+  active(id) { if (id !== active) { active = id; if (!busy()) render(); } },
+  /** The colours of Discord's theme behind the list. */
+  theme(top, bottom) {
+    const style = document.documentElement.style;
+    style.setProperty("--top", top); style.setProperty("--bottom", bottom);
+    document.documentElement.classList.toggle("light", light(top));
+  },
+  /** Hidden, the page stops asking for news. */
+  visible(on) { shown = on; if (on && wake) { wake(); wake = null; } if (!on) { closeMenu(); if (drag) dropDrag(false); } },
+};
+async function follow() {
+  for (;;) {
+    if (!shown) await new Promise((r) => { wake = r; });
+    try {
+      const v = await api("GET", "api/dms" + (version ? "?seen=" + version : ""));
+      if (v.version !== version) show(v);
+      if (!told && v.ready) { told = true; post("ready"); }
+      if (waiting) await new Promise((r) => setTimeout(r, 300));
+    } catch { await new Promise((r) => setTimeout(r, 2000)); }
+  }
+}
+render();
+follow();
+</script>
+</body>
+</html>

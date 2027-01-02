@@ -34,6 +34,8 @@ pub struct State {
     last_message: HashMap<u64, u64>,
     /// Channel → id of the last message you read.
     read: HashMap<u64, u64>,
+    /// Channel → unread messages (private chats) or mentions (servers).
+    unread: HashMap<u64, u32>,
     my_roles: HashMap<u64, Vec<u64>>,
     /// Your voice channel.
     my_voice: Option<u64>,
@@ -43,6 +45,26 @@ impl State {
     /// Your roles in a server.
     pub fn my_roles_in(&self, guild: u64) -> Vec<u64> {
         self.my_roles.get(&guild).cloned().unwrap_or_default()
+    }
+
+    /// A channel's last message, when it is newer than the known one.
+    pub fn note_last_message(&mut self, channel: u64, message: u64) {
+        let last = self.last_message.entry(channel).or_default();
+        *last = message.max(*last);
+    }
+
+    pub fn last_message_in(&self, channel: u64) -> Option<u64> {
+        self.last_message.get(&channel).copied()
+    }
+
+    /// Unread messages of a private chat.
+    pub fn unread_in(&self, channel: u64) -> u32 {
+        self.unread.get(&channel).copied().unwrap_or(0)
+    }
+
+    pub fn mark_read(&mut self, channel: u64, message: u64) {
+        self.read.insert(channel, message);
+        self.unread.remove(&channel);
     }
 }
 
@@ -62,6 +84,8 @@ struct Ready {
 struct ReadyData {
     #[serde(default)]
     guilds: Vec<Value>,
+    #[serde(default)]
+    private_channels: Vec<Value>,
     #[serde(default)]
     read_state: Value,
     #[serde(default)]
@@ -93,11 +117,22 @@ pub fn on_ready(app: &App, raw: &[u8]) -> Result<()> {
         }
         load_guild(st, g);
     }
+    for c in &ready.d.private_channels {
+        if let (Some(id), Some(last)) = (snowflake(&c["id"]), snowflake(&c["last_message_id"])) {
+            st.note_last_message(id, last);
+        }
+    }
     let entries =
         ready.d.read_state["entries"].as_array().or_else(|| ready.d.read_state.as_array()).cloned().unwrap_or_default();
     for e in entries {
         if let (Some(c), Some(m)) = (snowflake(&e["id"]), snowflake(&e["last_message_id"])) {
             st.read.insert(c, m);
+            // Other kinds of read states (events, a server's home…) reuse ids.
+            if e["read_state_type"].as_u64().unwrap_or(0) == 0 {
+                if let Some(n) = e["mention_count"].as_u64().filter(|n| *n > 0) {
+                    st.unread.insert(c, n.min(u32::MAX as u64) as u32);
+                }
+            }
         }
     }
     st.ready_done = true;
@@ -113,13 +148,20 @@ pub fn on_event(app: &Arc<App>, t: &str, d: &Value) {
                 let mut s = app.session.lock().unwrap();
                 s.actions.last_message.insert(c, m);
                 if snowflake(&d["author"]["id"]) == s.self_id {
-                    s.actions.read.insert(c, m);
+                    s.actions.mark_read(c, m);
+                } else if s.private_channels.contains(&c) {
+                    *s.actions.unread.entry(c).or_default() += 1;
                 }
             }
         }
         "MESSAGE_ACK" => {
             if let (Some(c), Some(m)) = (snowflake(&d["channel_id"]), snowflake(&d["message_id"])) {
-                app.session.lock().unwrap().actions.read.insert(c, m);
+                let mut s = app.session.lock().unwrap();
+                s.actions.mark_read(c, m);
+                // "Mark as unread" goes back to an earlier message.
+                if let Some(n) = d["mention_count"].as_u64().filter(|n| *n > 0) {
+                    s.actions.unread.insert(c, n.min(u32::MAX as u64) as u32);
+                }
             }
         }
         "GUILD_CREATE" => {

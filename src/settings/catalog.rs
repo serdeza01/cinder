@@ -291,6 +291,18 @@ pub static MODS: &[ModInfo] = &[
         warning: None,
     },
     ModInfo {
+        id: "dm-groups",
+        name: "DM groups",
+        label: "Sort your DMs into groups",
+        description: "Your private chats in your own groups, in Discord's DM list: name them, colour them, fold them, and drag chats where you want. Only on this computer: Discord and your contacts never know. Windows only.",
+        category: Category::People,
+        aliases: &["pin-dms", "pindms", "dm-folders"],
+        get: |c| c.overlay.dm_groups,
+        set: |c, on| c.overlay.dm_groups = on,
+        options: &[],
+        warning: None,
+    },
+    ModInfo {
         id: "links",
         name: "Clean links",
         label: "Remove trackers from links I send",

@@ -5,6 +5,7 @@ pub mod actions;
 pub mod clean_links;
 pub mod commands;
 pub mod discord_app;
+pub mod dm_groups;
 pub mod external;
 pub mod filters;
 pub mod guilds;

@@ -166,6 +166,44 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// Previous versions of the message with when they were replaced (unix
+    /// seconds), oldest first.
+    pub fn history_times(&self, id: u64) -> Result<Vec<(String, i64)>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt =
+            conn.prepare_cached("SELECT content, edited_at FROM edits WHERE message_id = ?1 ORDER BY seq")?;
+        let rows = stmt.query_map(params![id as i64], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Among these messages, those kept after a deletion or with previous
+    /// versions: id → (deleted, number of previous versions). For the tags
+    /// of the layer over Discord (Windows only for now).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn kept_among(&self, ids: &[u64]) -> Result<std::collections::HashMap<u64, (bool, usize)>> {
+        let mut out = std::collections::HashMap::new();
+        if ids.is_empty() {
+            return Ok(out);
+        }
+        let conn = self.conn.lock().unwrap();
+        let marks = vec!["?"; ids.len()].join(",");
+        let sql = format!(
+            "SELECT m.id, m.deleted_at IS NOT NULL, (SELECT COUNT(*) FROM edits e WHERE e.message_id = m.id) \
+             FROM messages m WHERE m.id IN ({marks})"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(ids.iter().map(|id| *id as i64)), |r| {
+            Ok((r.get::<_, i64>(0)? as u64, r.get::<_, bool>(1)?, r.get::<_, i64>(2)? as usize))
+        })?;
+        for row in rows {
+            let (id, deleted, edits) = row?;
+            if deleted || edits > 0 {
+                out.insert(id, (deleted, edits));
+            }
+        }
+        Ok(out)
+    }
+
     /// Marks the message as deleted and returns it (if it was known).
     pub fn mark_deleted(&self, id: u64) -> Result<Option<Stored>> {
         let conn = self.conn.lock().unwrap();
@@ -370,6 +408,25 @@ mod tests {
 
     fn msg(id: &str, content: &str) -> Value {
         json!({"id": id, "channel_id": "10", "content": content, "author": {"id": "5", "username": "bob"}})
+    }
+
+    #[test]
+    fn tells_which_messages_were_kept() {
+        let store = Store::open_in_memory().unwrap();
+        store.observe(&msg("100", "first")).unwrap();
+        store.observe(&msg("100", "second")).unwrap();
+        store.observe(&msg("101", "plain")).unwrap();
+        store.observe(&msg("102", "gone")).unwrap();
+        store.mark_deleted(102).unwrap();
+        let kept = store.kept_among(&[100, 101, 102, 999]).unwrap();
+        assert_eq!(kept.get(&100), Some(&(false, 1)));
+        assert_eq!(kept.get(&102), Some(&(true, 0)));
+        assert!(!kept.contains_key(&101) && !kept.contains_key(&999));
+        assert!(store.kept_among(&[]).unwrap().is_empty());
+        let times = store.history_times(100).unwrap();
+        assert_eq!(times.len(), 1);
+        assert_eq!(times[0].0, "first");
+        assert!(times[0].1 > 1_700_000_000);
     }
 
     #[test]

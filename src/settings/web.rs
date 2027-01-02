@@ -26,7 +26,7 @@ use tracing::{info, warn};
 use crate::config::{Config, ReleaseChannel};
 use crate::http_hooks::{full, Body};
 use crate::launcher::DiscordApp;
-use crate::plugins::commands;
+use crate::plugins::{commands, dm_groups};
 use crate::settings::{self, history, Category, Mod};
 use crate::state::App;
 use crate::{install, launcher, update};
@@ -34,6 +34,15 @@ use crate::{install, launcher, update};
 pub const PREFIX: &str = "/__cinder/";
 pub const TOKEN_HEADER: &str = "x-cinder-token";
 const PAGE: &str = include_str!("page.html");
+/// The panel of the layer over Discord (see [`crate::overlay`]).
+const OVERLAY_PAGE: &str = include_str!("../overlay/page.html");
+/// The DM list of the layer (see [`dm_groups`]).
+const DMS_PAGE: &str = include_str!("../overlay/dms.html");
+/// Where that page may load pictures from: Discord's avatars.
+const AVATARS: &str = "https://cdn.discordapp.com";
+/// How long a question about the DM list waits for a change, and how often it looks.
+const DMS_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+const DMS_LOOK: std::time::Duration = std::time::Duration::from_millis(250);
 const MAX_BODY: usize = 256 * 1024;
 
 /// Address of the settings page, token included.
@@ -79,7 +88,13 @@ async fn route(req: Request<Incoming>, app: &Arc<App>) -> Result<Response<Body>>
         return Ok(text(StatusCode::FORBIDDEN, "forbidden"));
     }
     if req.method() == Method::GET && path == "settings" {
-        return Ok(page());
+        return Ok(page(page_html(), ""));
+    }
+    if req.method() == Method::GET && path == "overlay" {
+        return Ok(page(OVERLAY_PAGE, ""));
+    }
+    if req.method() == Method::GET && path == "overlay-dms" {
+        return Ok(page(DMS_PAGE, AVATARS));
     }
     if !authorized(req.headers(), app) {
         return Ok(text(StatusCode::FORBIDDEN, "forbidden"));
@@ -163,6 +178,35 @@ async fn route(req: Request<Incoming>, app: &Arc<App>) -> Result<Response<Body>>
             settings::set_mod(app, m, on);
             info!("{} {} (settings page)", m.id(), if on { "on" } else { "off" });
             json_response(&state(app)?)
+        }
+        (Method::GET, "api/dms") => {
+            let params = crate::util::query_params(query.as_deref());
+            json_response(&dm_list(app, params.get("seen").map(String::as_str)).await)
+        }
+        (Method::POST, "api/dms/act") => {
+            let body = read_body(req).await?;
+            let Ok(what) = serde_json::from_slice::<dm_groups::ActOn>(&body) else {
+                return Ok(text(StatusCode::BAD_REQUEST, "invalid body"));
+            };
+            match dm_groups::act(app, &what).await {
+                Ok(()) => json_response(&json!({ "ok": true })),
+                Err(e) => Ok(text(StatusCode::BAD_REQUEST, &format!("{e:#}"))),
+            }
+        }
+        (Method::POST, "api/dm-groups") => {
+            let body = read_body(req).await?;
+            let Ok(edit) = serde_json::from_slice::<dm_groups::Edit>(&body) else {
+                return Ok(text(StatusCode::BAD_REQUEST, "invalid body"));
+            };
+            match app.dm_groups.edit(&edit) {
+                Ok(()) => json_response(&dm_list(app, None).await),
+                Err(e) => Ok(text(StatusCode::BAD_REQUEST, &format!("{e:#}"))),
+            }
+        }
+        (Method::GET, "api/message-history") => {
+            let params = crate::util::query_params(query.as_deref());
+            let id = params.get("id").and_then(|id| id.parse::<u64>().ok()).unwrap_or_default();
+            json_response(&message_history(app, id)?)
         }
         (Method::GET, "api/history") => {
             let q = history::Query::from_params(&crate::util::query_params(query.as_deref()));
@@ -405,7 +449,8 @@ async fn read_body(req: Request<Incoming>) -> Result<bytes::Bytes> {
     Ok(Limited::new(req.into_body(), MAX_BODY).collect().await.map_err(|e| anyhow::anyhow!("{e}"))?.to_bytes())
 }
 
-fn page() -> Response<Body> {
+/// One of cinder's pages. `pictures`: where it may load pictures from, besides itself.
+fn page(html: &'static str, pictures: &str) -> Response<Body> {
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
@@ -414,11 +459,49 @@ fn page() -> Response<Body> {
         .header(header::X_FRAME_OPTIONS, "DENY")
         .header(
             header::CONTENT_SECURITY_POLICY,
-            "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; \
-             img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+            format!(
+                "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; \
+                 img-src data: {pictures}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+            ),
         )
-        .body(full(page_html()))
+        .body(full(html))
         .expect("page response")
+}
+
+/// The DM list. With the `version` the page already shows, the answer waits for
+/// a change (or for [`DMS_WAIT`]): the page follows messages and statuses at
+/// once, without asking all the time.
+async fn dm_list(app: &App, seen: Option<&str>) -> Value {
+    let started = std::time::Instant::now();
+    loop {
+        let mut view = dm_groups::view(app);
+        let version = sha1_smol::Sha1::from(view.to_string()).digest().to_string();
+        if seen != Some(version.as_str()) || started.elapsed() >= DMS_WAIT {
+            view["version"] = json!(version);
+            return view;
+        }
+        tokio::time::sleep(DMS_LOOK).await;
+    }
+}
+
+/// What cinder kept of a message, for the layer's panel: its last text, and
+/// its earlier versions with when each was replaced.
+fn message_history(app: &App, id: u64) -> Result<Value> {
+    let Some(stored) = app.store.get(id)? else { return Ok(json!({ "found": false })) };
+    let author = &stored.json["author"];
+    let versions: Vec<Value> = app
+        .store
+        .history_times(id)?
+        .into_iter()
+        .map(|(content, replaced)| json!({ "content": content, "replaced": replaced }))
+        .collect();
+    Ok(json!({
+        "found": true,
+        "deleted": stored.deleted,
+        "content": stored.content,
+        "author": author["global_name"].as_str().or_else(|| author["username"].as_str()),
+        "versions": versions,
+    }))
 }
 
 /// The page, with cinder's logo in its header and as its icon.

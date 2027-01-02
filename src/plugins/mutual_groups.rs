@@ -45,6 +45,10 @@ struct PrivateChannel {
     recipient_ids: Vec<String>,
     #[serde(default)]
     recipients: Vec<UserLite>,
+    #[serde(default)]
+    is_message_request: Option<bool>,
+    #[serde(default)]
+    is_spam: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -92,12 +96,22 @@ pub fn on_ready(app: &App, raw: &[u8]) -> Result<()> {
     }
     s.private_channels.clear();
     s.group_dms.clear();
+    s.dm_requests.clear();
     for c in d.private_channels {
         let Ok(id) = c.id.parse::<u64>() else { continue };
         if c.kind != DM && c.kind != GROUP_DM {
             continue;
         }
         s.private_channels.insert(id);
+        if c.is_message_request == Some(true) || c.is_spam == Some(true) {
+            s.dm_requests.insert(id);
+        }
+        if c.kind == DM {
+            let user = c.recipient_ids.first().or_else(|| c.recipients.first().map(|u| &u.id));
+            if let Some(user) = user.and_then(|u| u.parse().ok()) {
+                s.dm_recipients.insert(id, user);
+            }
+        }
         if c.kind == GROUP_DM {
             let mut recipients: HashSet<u64> = c.recipient_ids.iter().filter_map(|r| r.parse().ok()).collect();
             for u in &c.recipients {
@@ -133,6 +147,14 @@ fn upsert_private_channel(s: &mut Session, d: &Value) {
         return;
     }
     s.private_channels.insert(id);
+    if d["is_message_request"] == true || d["is_spam"] == true {
+        s.dm_requests.insert(id);
+    } else {
+        s.dm_requests.remove(&id);
+    }
+    if let Some(last) = snowflake(&d["last_message_id"]) {
+        s.actions.note_last_message(id, last);
+    }
     if kind == DM {
         let recipient = snowflake(&d["recipients"][0]["id"]).or_else(|| snowflake(&d["recipient_ids"][0]));
         if let Some(uid) = recipient {
@@ -234,6 +256,8 @@ pub fn on_channel_event(app: &App, t: &str, d: &Value) {
             if let Some(id) = snowflake(&d["id"]) {
                 s.private_channels.remove(&id);
                 s.group_dms.remove(&id);
+                s.dm_recipients.remove(&id);
+                s.dm_requests.remove(&id);
             }
         }
         "CHANNEL_RECIPIENT_ADD" | "CHANNEL_RECIPIENT_REMOVE" => {

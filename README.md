@@ -13,7 +13,7 @@ Mods for **Discord Phoenix**, Discord's new native client written in Rust. Think
 
 ## Features
 
-50 mods, in six groups. Turn each one on or off with the buttons in Discord (`/cinder menu`), the cinder menu near the clock, or the settings page.
+51 mods, in six groups. Turn each one on or off with the buttons in Discord (`/cinder menu`), the cinder menu near the clock, or the settings page.
 
 **💬 Messages**
 - **Message logger**: deleted messages stay visible in red, edited ones show their previous versions in grey; ghost pings are flagged 👻.
@@ -33,6 +33,7 @@ Mods for **Discord Phoenix**, Discord's new native client written in Rust. Think
 - **Fake Nitro**: emojis and stickers you cannot use are sent as images. Its “pretend to have Nitro” option may also unlock higher stream qualities (not tested).
 
 **👤 People & profiles**
+- **DM groups** (prototype, Windows): your private chats in your own groups, named, coloured, folded and sorted by dragging, right in Discord's DM list.
 - **Typing indicator** in your DM list, **Device icons** (💻 📱 🌐 🎮) after names, **Mutual groups** in profiles.
 - **Local nicknames**: your own nickname for someone, only you see it (right-click them → Apps → cinder).
 - **Show usernames** ("Nick (username)"), **Owner crown** 👑, **Timeout duration** ⏳.
@@ -51,6 +52,10 @@ Mods for **Discord Phoenix**, Discord's new native client written in Rust. Think
 **🧪 Extras**
 - **Translate** (right-click a message), **Original images**, **Always animate**, **New server settings** (mute the servers you join), **Voice narrator**, **DeArrow** for YouTube previews.
 - **Show hidden channels** and **Experiments** (off by default: they go further against Discord's rules).
+
+### Over Discord (prototype, Windows)
+
+cinder can also draw its own windows over Discord's, placed with what Phoenix tells Windows' accessibility about its interface (the way a screen reader reads it): Phoenix itself is not touched. A **cinder button** in Discord's top bar opens a panel with every mod; a small **tag** on the messages cinder kept an earlier version of (✎) or kept after their deletion (✕) shows every version when clicked. Both can be turned off on the settings page.
 
 ### Buttons in Discord
 
